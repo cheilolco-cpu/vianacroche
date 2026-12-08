@@ -1,8 +1,8 @@
-const CACHE_NAME = 'atelie-croche-v2';
+const CACHE_NAME = 'atelie-croche-v2.1';
 const CORE_ASSETS = [
   './',
   './index.html',
-  './app.js',
+  './app.js?v=2.1',
   './manifest.json'
 ];
 
@@ -26,8 +26,6 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-// Network-First com fallback para Cache:
-// Atualiza automaticamente com internet e abre instantaneamente offline.
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 

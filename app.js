@@ -6,7 +6,9 @@
   // =========================================================================
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js').catch((err) => {
+      navigator.serviceWorker.register('./sw.js').then((reg) => {
+        if (reg && reg.update) reg.update().catch(() => {});
+      }).catch((err) => {
         console.warn('Service Worker não registrado:', err);
       });
     });
@@ -37,30 +39,54 @@
 
   function openDB() {
     return new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, DB_VERSION);
-      req.onupgradeneeded = (e) => {
-        const database = e.target.result;
-        if (!database.objectStoreNames.contains('projects')) {
-          database.createObjectStore('projects', { keyPath: 'id' });
-        }
-        if (!database.objectStoreNames.contains('yarns')) {
-          database.createObjectStore('yarns', { keyPath: 'id' });
-        }
-        if (!database.objectStoreNames.contains('inventory')) {
-          database.createObjectStore('inventory', { keyPath: 'id' });
-        }
-        if (!database.objectStoreNames.contains('transactions')) {
-          database.createObjectStore('transactions', { keyPath: 'id' });
-        }
-        if (!database.objectStoreNames.contains('settings')) {
-          database.createObjectStore('settings', { keyPath: 'key' });
-        }
+      let settled = false;
+      const tryOpen = (version) => {
+        const req = version ? indexedDB.open(DB_NAME, version) : indexedDB.open(DB_NAME);
+        req.onupgradeneeded = (e) => {
+          const database = e.target.result;
+          if (!database.objectStoreNames.contains('projects')) {
+            database.createObjectStore('projects', { keyPath: 'id' });
+          }
+          if (!database.objectStoreNames.contains('yarns')) {
+            database.createObjectStore('yarns', { keyPath: 'id' });
+          }
+          if (!database.objectStoreNames.contains('inventory')) {
+            database.createObjectStore('inventory', { keyPath: 'id' });
+          }
+          if (!database.objectStoreNames.contains('transactions')) {
+            database.createObjectStore('transactions', { keyPath: 'id' });
+          }
+          if (!database.objectStoreNames.contains('settings')) {
+            database.createObjectStore('settings', { keyPath: 'key' });
+          }
+        };
+        req.onblocked = () => {
+          console.warn('Atualização do banco aguardando fechamento de outra aba.');
+        };
+        req.onsuccess = (e) => {
+          db = e.target.result;
+          db.onversionchange = () => {
+            db.close();
+          };
+          if (!settled) {
+            settled = true;
+            resolve(db);
+          }
+        };
+        req.onerror = (e) => {
+          const err = e.target.error;
+          if (err && err.name === 'VersionError' && version) {
+            // Se o navegador já possui versão mais recente, abre sem forçar downgrade
+            tryOpen(undefined);
+            return;
+          }
+          if (!settled) {
+            settled = true;
+            reject(err || new Error('Erro ao abrir IndexedDB'));
+          }
+        };
       };
-      req.onsuccess = (e) => {
-        db = e.target.result;
-        resolve(db);
-      };
-      req.onerror = (e) => reject(e.target.error);
+      tryOpen(DB_VERSION);
     });
   }
 
@@ -759,7 +785,7 @@
     });
 
     updateBackupBanner();
-    window.scrollTo({ top: 0, behavior: 'instant' });
+    window.scrollTo(0, 0);
   }
 
   function switchDetailTab(tabName) {
@@ -3260,13 +3286,20 @@
       await openDB();
       await requestPersistentStorage();
       await loadAllData();
+    } catch (err) {
+      console.error('Erro ao abrir banco de dados:', err);
+      alert('Erro ao abrir o banco de dados local: ' + (err && err.message ? err.message : err) + '\n\nDica: feche outras abas abertas deste app e recarregue a página.');
+      return;
+    }
+
+    try {
       bindEvents();
       switchView('projects');
       updateTimerDisplay();
       timerInterval = setInterval(updateTimerDisplay, 1000);
     } catch (err) {
-      console.error('Erro ao iniciar aplicativo:', err);
-      alert('Não foi possível abrir o banco de dados local do navegador.');
+      console.error('Erro ao iniciar interface:', err);
+      alert('Erro ao carregar a interface (possível cache antigo misturado): ' + (err && err.message ? err.message : err) + '\n\nRecarregue a página com Ctrl+F5 ou limpe apenas o cache de arquivos do site.');
     }
   }
 
