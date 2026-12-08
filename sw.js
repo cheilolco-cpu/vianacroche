@@ -1,4 +1,4 @@
-const CACHE_NAME = 'atelie-croche-v1';
+const CACHE_NAME = 'atelie-croche-v2';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -26,8 +26,8 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-// Estratégia Network-First com fallback para Cache:
-// Garante atualizações automáticas quando houver internet e abertura instantânea offline.
+// Network-First com fallback para Cache:
+// Atualiza automaticamente com internet e abre instantaneamente offline.
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
