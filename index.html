@@ -1,0 +1,1111 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Ateliê Crochê</title>
+  <meta name="description" content="Gestão, cronômetro, ficha técnica, receitas e precificação de crochê 100% offline." />
+  <meta name="theme-color" content="#C26D53" />
+
+  <!-- PWA Android & iOS -->
+  <link rel="manifest" href="./manifest.json" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Ateliê Crochê" />
+  <link rel="apple-touch-icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAMAAABlApw1AAAAflBMVEXCbVP69/JbemgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABP2XsJAAAAIHRSTlP///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOaMvrwAAAO7SURBVHja7ZvZcuMwDAQB/f9HbyrrbGyKhwBiQHJr5imJY7pbonhbhGEYhmEYhmEYhmEYhmEYhmH+m2iZk9lPstBxjobfWUJtKd9+vXIG/c3hessp+G8KV5FT8H8Urmulgc6mwp9ooPO5roUGkfzF43AI/j+BW4OUze+1e+FWmtQ0/rmb9OKvdAop+CE17a/AW2EZt8A4njH2zHgBx2jMYrB0VDRTl3ShwLMB8/BZWCJgGvYP2iPNFnAM/B90CMkdgVmiO6LQrJ5sZgLWHdGpJHUDMxMw6fAr/gbMTsBuZXzwK5p/egJ2K+eT//X7vhOwW1El//dfNp4ClIXd+b/+tvMMplCo8aNWvlTjDRr8CAONTGVBC734ONPqV94/4g83iFq3ba1owReAIxedKyta8BXs6CVzbbc/GAPAgv+QX/P4PUV+LCPCDRz4g/8qlkHBAjZ8Y/vfew9ewPmw35ehoQJP8T0r6oM3YwW8PXV9GyBdwD3OaGxj4ARs00ML/4N7iBLwj/KK/svwQRh+neMflwURiOQflQZdttUI/kGJ8QLx/N0ycfwax98tNlgAxN8pOFYAxq/jSxa5G6zh/G2DU/hVMAZp/G2DMAEwv46u26wAmr9pECyA44cIRDSgT/lVAAag8ZvNIEIgbPzv2Y1dKmDhb92CAIGI+e/z5VVtXz2ngHunwMj/I6DtyzcloFYBK3/xQWEC8nlhcPyNWzAr8PujTcDBr8VHCURAcPwQgXtROP76xQoRUKOAj//9E9YKePm1U3OnWqF7+Rh+rdXX+EUVHL+2W+/QVSEYf7XCAtYVYfzVOiS5dWiOX4Paf38dmuTXqGGotw7N8uO3Z/q3IJQftD/TEwjmT78F0fygLb6mQDg/tA5JBj9ok7L+CoIfWockgR+1z115BcOP3ujG82cJwPjRZyXg/DCBDwMgP+68zdtr2/MPbgGSP+PEFpQfe+rvHP6OAJYfffL1HP6k+RdQQE7nH82/ZHuB/vc3nTv4ifj9+Zf7DEIif2/+NXEKJI3+xlc/P7w1f2f+FW4gaINb+xmqILB02v9AAxG0QbX/kiAFEbhAq/+NUBB0uuMHmVWQhPTHPzLhIDkxfX9zP3zH9x83gn86/3o8m0iGN8wfTRslaww2qhUuA8hjqXkGsV9QjzjSYTOwtJCmIzFJBrFt/MKHZranXf/Qbz6DzDNY2ayezr/5/CtDYYvu+XB8v8JWg6TD8c0Om45VD8d/JiEn5Gj4hoUwDMMwDMMwDMMwDMMwDMMwzG/+ALXOMtgITLWBAAAAAElFTkSuQmCC" />
+  <link rel="icon" type="image/png" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAMAAABlApw1AAAAflBMVEXCbVP69/JbemgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABP2XsJAAAAIHRSTlP///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOaMvrwAAAO7SURBVHja7ZvZcuMwDAQB/f9HbyrrbGyKhwBiQHJr5imJY7pbonhbhGEYhmEYhmEYhmEYhmEYhmH+m2iZk9lPstBxjobfWUJtKd9+vXIG/c3hessp+G8KV5FT8H8Urmulgc6mwp9ooPO5roUGkfzF43AI/j+BW4OUze+1e+FWmtQ0/rmb9OKvdAop+CE17a/AW2EZt8A4njH2zHgBx2jMYrB0VDRTl3ShwLMB8/BZWCJgGvYP2iPNFnAM/B90CMkdgVmiO6LQrJ5sZgLWHdGpJHUDMxMw6fAr/gbMTsBuZXzwK5p/egJ2K+eT//X7vhOwW1El//dfNp4ClIXd+b/+tvMMplCo8aNWvlTjDRr8CAONTGVBC734ONPqV94/4g83iFq3ba1owReAIxedKyta8BXs6CVzbbc/GAPAgv+QX/P4PUV+LCPCDRz4g/8qlkHBAjZ8Y/vfew9ewPmw35ehoQJP8T0r6oM3YwW8PXV9GyBdwD3OaGxj4ARs00ML/4N7iBLwj/KK/svwQRh+neMflwURiOQflQZdttUI/kGJ8QLx/N0ycfwax98tNlgAxN8pOFYAxq/jSxa5G6zh/G2DU/hVMAZp/G2DMAEwv46u26wAmr9pECyA44cIRDSgT/lVAAag8ZvNIEIgbPzv2Y1dKmDhb92CAIGI+e/z5VVtXz2ngHunwMj/I6DtyzcloFYBK3/xQWEC8nlhcPyNWzAr8PujTcDBr8VHCURAcPwQgXtROP76xQoRUKOAj//9E9YKePm1U3OnWqF7+Rh+rdXX+EUVHL+2W+/QVSEYf7XCAtYVYfzVOiS5dWiOX4Paf38dmuTXqGGotw7N8uO3Z/q3IJQftD/TEwjmT78F0fygLb6mQDg/tA5JBj9ok7L+CoIfWockgR+1z115BcOP3ujG82cJwPjRZyXg/DCBDwMgP+68zdtr2/MPbgGSP+PEFpQfe+rvHP6OAJYfffL1HP6k+RdQQE7nH82/ZHuB/vc3nTv4ifj9+Zf7DEIif2/+NXEKJI3+xlc/P7w1f2f+FW4gaINb+xmqILB02v9AAxG0QbX/kiAFEbhAq/+NUBB0uuMHmVWQhPTHPzLhIDkxfX9zP3zH9x83gn86/3o8m0iGN8wfTRslaww2qhUuA8hjqXkGsV9QjzjSYTOwtJCmIzFJBrFt/MKHZranXf/Qbz6DzDNY2ayezr/5/CtDYYvu+XB8v8JWg6TD8c0Om45VD8d/JiEn5Gj4hoUwDMMwDMMwDMMwDMMwDMMwzG/+ALXOMtgITLWBAAAAAElFTkSuQmCC" />
+
+  <style>
+    :root {
+      --bg: #FAF7F2;
+      --surface: #FFFFFF;
+      --surface-soft: #F3EDE4;
+      --border: #E6DDD1;
+      --text: #2D2A26;
+      --text-muted: #6E665D;
+      --primary: #C26D53;
+      --primary-dark: #A6563E;
+      --primary-soft: #F9ECE7;
+      --sage: #4F735F;
+      --sage-soft: #EBF3EE;
+      --amber: #B87B28;
+      --amber-soft: #FBF3E4;
+      --danger: #C54B4B;
+      --danger-soft: #FCECEC;
+      --radius: 16px;
+      --radius-sm: 10px;
+      --shadow: 0 2px 10px rgba(45, 42, 38, 0.06);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+      --safe-top: env(safe-area-inset-top, 0px);
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      padding-bottom: calc(84px + var(--safe-bottom));
+    }
+
+    /* Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(250, 247, 242, 0.94);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: calc(12px + var(--safe-top)) 16px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .topbar h1 {
+      margin: 0;
+      font-size: 1.15rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .badge-running {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--sage);
+      color: #fff;
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      border: none;
+      white-space: nowrap;
+      animation: pulse 1.8s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.78; }
+    }
+
+    .container {
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 16px;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border: none;
+      border-radius: var(--radius-sm);
+      padding: 11px 16px;
+      font-size: 0.94rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform 0.08s ease, background 0.15s ease;
+      font-family: inherit;
+    }
+
+    .btn:active {
+      transform: scale(0.97);
+    }
+
+    .btn-primary {
+      background: var(--primary);
+      color: #fff;
+    }
+
+    .btn-primary:hover { background: var(--primary-dark); }
+
+    .btn-sage {
+      background: var(--sage);
+      color: #fff;
+    }
+
+    .btn-secondary {
+      background: var(--surface-soft);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+
+    .btn-danger {
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+
+    .btn-sm {
+      padding: 7px 12px;
+      font-size: 0.84rem;
+    }
+
+    .btn-icon {
+      width: 38px;
+      height: 38px;
+      padding: 0;
+      border-radius: 10px;
+      background: var(--surface-soft);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+
+    .btn-block {
+      width: 100%;
+    }
+
+    /* Cards */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      box-shadow: var(--shadow);
+      margin-bottom: 14px;
+    }
+
+    .card-title {
+      margin: 0 0 12px;
+      font-size: 1rem;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    /* Search & Filters */
+    .search-row {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .chips {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      padding-bottom: 6px;
+      margin-bottom: 14px;
+      scrollbar-width: none;
+    }
+    .chips::-webkit-scrollbar { display: none; }
+
+    .chip {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-muted);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .chip.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+
+    /* Project List */
+    .project-card {
+      display: flex;
+      gap: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px;
+      margin-bottom: 12px;
+      box-shadow: var(--shadow);
+      cursor: pointer;
+      align-items: center;
+    }
+
+    .project-thumb {
+      width: 78px;
+      height: 78px;
+      border-radius: 12px;
+      background: var(--surface-soft);
+      object-fit: cover;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--primary);
+      font-size: 1.8rem;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+
+    .project-thumb img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .project-meta {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .project-name {
+      font-weight: 700;
+      font-size: 1rem;
+      margin: 0 0 4px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .status-pill {
+      display: inline-block;
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--surface-soft);
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+    .status-pill.em-producao { background: var(--primary-soft); color: var(--primary-dark); }
+    .status-pill.pronta-entrega,
+    .status-pill.entregue { background: var(--sage-soft); color: var(--sage); }
+    .status-pill.aguardando-material,
+    .status-pill.em-orcamento { background: var(--amber-soft); color: var(--amber); }
+
+    .project-stats {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 0.82rem;
+      color: var(--text-muted);
+    }
+
+    .project-stats strong {
+      color: var(--text);
+    }
+
+    /* Form Controls - font-size 16px prevents iOS Safari auto-zoom */
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .form-group {
+      margin-bottom: 12px;
+    }
+
+    .form-group.full {
+      grid-column: 1 / -1;
+    }
+
+    label {
+      display: block;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      margin-bottom: 5px;
+    }
+
+    input, select, textarea {
+      width: 100%;
+      font-family: inherit;
+      font-size: 16px;
+      color: var(--text);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      outline: none;
+    }
+
+    input:focus, select:focus, textarea:focus {
+      border-color: var(--primary);
+      background: #fff;
+    }
+
+    textarea {
+      min-height: 110px;
+      resize: vertical;
+    }
+
+    /* Tabs inside Project Detail */
+    .subtabs {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding: 4px;
+      background: var(--surface-soft);
+      border-radius: 12px;
+      margin-bottom: 14px;
+      scrollbar-width: none;
+    }
+    .subtabs::-webkit-scrollbar { display: none; }
+
+    .subtab {
+      flex: 1;
+      min-width: fit-content;
+      padding: 9px 12px;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 0.84rem;
+      font-weight: 600;
+      border-radius: 9px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .subtab.active {
+      background: var(--surface);
+      color: var(--primary-dark);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+    }
+
+    /* Timer Widget */
+    .timer-box {
+      text-align: center;
+      padding: 20px 14px;
+      background: linear-gradient(180deg, #FFFDF9 0%, #F9F2E9 100%);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin-bottom: 14px;
+    }
+
+    .timer-display {
+      font-size: 2.6rem;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.02em;
+      color: var(--text);
+      margin: 4px 0;
+    }
+
+    .timer-sub {
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      margin-bottom: 14px;
+    }
+
+    .stretch-alert {
+      display: inline-block;
+      background: var(--amber-soft);
+      color: var(--amber);
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+
+    .timer-actions {
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    /* Row Counter */
+    .counter-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .counter-value {
+      font-size: 2rem;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      min-width: 64px;
+      text-align: center;
+    }
+
+    .counter-btn {
+      width: 52px;
+      height: 52px;
+      border-radius: 14px;
+      font-size: 1.5rem;
+      font-weight: 700;
+    }
+
+    /* Lists (Sessions, Materials, Yarns) */
+    .item-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .item-row:last-child { border-bottom: none; }
+
+    .item-info {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .item-title {
+      font-weight: 600;
+      font-size: 0.92rem;
+    }
+
+    .item-sub {
+      font-size: 0.78rem;
+      color: var(--text-muted);
+    }
+
+    .item-right {
+      text-align: right;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* Pricing Summary */
+    .price-hero {
+      background: var(--sage);
+      color: #fff;
+      border-radius: var(--radius);
+      padding: 18px;
+      margin-bottom: 14px;
+    }
+
+    .price-hero-label {
+      font-size: 0.82rem;
+      opacity: 0.9;
+    }
+
+    .price-hero-value {
+      font-size: 2.1rem;
+      font-weight: 800;
+      margin: 2px 0 10px;
+    }
+
+    .price-breakdown {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      border-top: 1px solid rgba(255, 255, 255, 0.25);
+      padding-top: 10px;
+      font-size: 0.82rem;
+    }
+
+    /* Gallery */
+    .gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+    }
+
+    .photo-card {
+      position: relative;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      aspect-ratio: 1 / 1;
+    }
+
+    .photo-card img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      cursor: pointer;
+    }
+
+    .photo-tag {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      background: rgba(45, 42, 38, 0.75);
+      color: #fff;
+      font-size: 0.7rem;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 999px;
+    }
+
+    .photo-actions {
+      position: absolute;
+      bottom: 6px;
+      right: 6px;
+      display: flex;
+      gap: 4px;
+    }
+
+    .photo-actions button {
+      background: rgba(255, 255, 255, 0.92);
+      border: none;
+      border-radius: 8px;
+      padding: 5px 7px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    /* Bottom Navigation */
+    .bottom-nav {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      z-index: 40;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-around;
+      padding: 8px 8px calc(8px + var(--safe-bottom));
+    }
+
+    .nav-btn {
+      flex: 1;
+      max-width: 140px;
+      background: none;
+      border: none;
+      color: var(--text-muted);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 4px;
+      font-family: inherit;
+    }
+
+    .nav-btn.active {
+      color: var(--primary);
+    }
+
+    .nav-btn svg {
+      width: 22px;
+      height: 22px;
+    }
+
+    /* Modal / Lightbox */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(30, 26, 22, 0.65);
+      z-index: 60;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .modal-box {
+      background: var(--surface);
+      border-radius: var(--radius);
+      width: 100%;
+      max-width: 480px;
+      max-height: 90vh;
+      overflow-y: auto;
+      padding: 18px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
+    }
+
+    .lightbox-img {
+      max-width: 100%;
+      max-height: 82vh;
+      border-radius: 12px;
+      display: block;
+      margin: 0 auto;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: calc(80px + var(--safe-bottom));
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--text);
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      z-index: 80;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.2);
+      white-space: nowrap;
+      max-width: 90vw;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 36px 18px;
+      color: var(--text-muted);
+    }
+
+    .empty-state h3 {
+      margin: 8px 0 6px;
+      color: var(--text);
+    }
+
+    .hidden { display: none !important; }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px;
+      text-align: center;
+    }
+
+    .kpi-val {
+      font-size: 1.05rem;
+      font-weight: 800;
+      color: var(--primary-dark);
+    }
+
+    .kpi-lbl {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+    }
+  </style>
+</head>
+<body>
+  <!-- Topbar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="btnBack" class="btn btn-icon hidden" aria-label="Voltar">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+      <h1 id="topTitle">Ateliê Crochê</h1>
+    </div>
+    <div style="display:flex; align-items:center; gap:8px;">
+      <button id="runningIndicator" class="badge-running hidden" title="Ir para peça em andamento">
+        <span>●</span> <span id="runningIndicatorTime">00:00</span>
+      </button>
+      <button id="btnNewProjectTop" class="btn btn-primary btn-sm">+ Peça</button>
+    </div>
+  </header>
+
+  <!-- Main Views -->
+  <main class="container">
+    <!-- VIEW 1: Lista de Peças -->
+    <section id="viewProjects">
+      <div class="kpi-grid" id="dashboardKpis"></div>
+
+      <div class="search-row">
+        <input type="search" id="searchInput" placeholder="Buscar peça, cliente ou fio..." />
+      </div>
+
+      <div class="chips" id="statusChips"></div>
+
+      <div id="projectsList"></div>
+    </section>
+
+    <!-- VIEW 2: Detalhe da Peça -->
+    <section id="viewDetail" class="hidden">
+      <div class="subtabs" id="detailTabs">
+        <button class="subtab active" data-tab="timer">Cronômetro</button>
+        <button class="subtab" data-tab="materials">Materiais</button>
+        <button class="subtab" data-tab="pricing">Preço</button>
+        <button class="subtab" data-tab="specs">Ficha &amp; Cliente</button>
+        <button class="subtab" data-tab="recipe">Receita &amp; Fotos</button>
+      </div>
+
+      <!-- TAB: Cronômetro & Contador -->
+      <div id="tab-timer">
+        <div class="timer-box">
+          <div id="stretchAlert" class="stretch-alert hidden">☕ Mais de 45 min seguidos — que tal alongar as mãos?</div>
+          <div class="timer-sub">Tempo total acumulado nesta peça</div>
+          <div class="timer-display" id="timerDisplay">00:00:00</div>
+          <div class="timer-sub" id="timerSessionSub">Parado</div>
+          <div class="timer-actions">
+            <button id="btnTimerToggle" class="btn btn-primary" style="min-width: 150px;">▶ Iniciar</button>
+            <button id="btnManualTime" class="btn btn-secondary">+ Tempo manual</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Contador de Carreiras / Pontos</span>
+            <button id="btnResetCounter" class="btn btn-secondary btn-sm">Zerar</button>
+          </div>
+          <div class="counter-box">
+            <button id="btnCounterMinus" class="btn btn-secondary counter-btn">−</button>
+            <div class="counter-value" id="counterValue">0</div>
+            <button id="btnCounterPlus" class="btn btn-primary counter-btn">+</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Histórico de Sessões</span>
+            <span id="sessionsCount" class="item-sub">0 sessões</span>
+          </div>
+          <div id="sessionsList"></div>
+        </div>
+      </div>
+
+      <!-- TAB: Materiais & Custos -->
+      <div id="tab-materials" class="hidden">
+        <div class="card">
+          <div class="card-title">
+            <span>Adicionar Material / Aviamento</span>
+            <button id="btnPickFromCatalog" class="btn btn-secondary btn-sm">Usar do Catálogo</button>
+          </div>
+
+          <div class="form-grid">
+            <div class="form-group full">
+              <label for="matName">Nome do item (ex: Fio de malha, Alça couro, Etiqueta)</label>
+              <input id="matName" type="text" placeholder="Ex: Fio de malha Premium Terracota" />
+            </div>
+            <div class="form-group">
+              <label for="matCategory">Categoria</label>
+              <select id="matCategory">
+                <option value="Fio">Fio / Novelo</option>
+                <option value="Aviamento">Aviamento</option>
+                <option value="Embalagem">Embalagem / Etiqueta</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="matMode">Forma de cálculo</label>
+              <select id="matMode">
+                <option value="weight">Por peso (Balança em g)</option>
+                <option value="unit">Por unidade / metro</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Modo Peso -->
+          <div id="matWeightFields" class="form-grid">
+            <div class="form-group">
+              <label for="matPackWeight">Peso novelo fechado (g)</label>
+              <input id="matPackWeight" type="number" step="1" min="1" placeholder="500" />
+            </div>
+            <div class="form-group">
+              <label for="matPackPrice">Preço do novelo (R$)</label>
+              <input id="matPackPrice" type="number" step="0.01" min="0" placeholder="28.00" />
+            </div>
+            <div class="form-group full">
+              <label for="matUsedGrams">Gramas usadas na peça (g)</label>
+              <input id="matUsedGrams" type="number" step="1" min="1" placeholder="Ex: 320" />
+            </div>
+          </div>
+
+          <!-- Modo Unidade -->
+          <div id="matUnitFields" class="form-grid hidden">
+            <div class="form-group">
+              <label for="matQty">Quantidade</label>
+              <input id="matQty" type="number" step="0.1" min="0.1" value="1" />
+            </div>
+            <div class="form-group">
+              <label for="matUnitPrice">Valor unitário (R$)</label>
+              <input id="matUnitPrice" type="number" step="0.01" min="0" placeholder="12.50" />
+            </div>
+          </div>
+
+          <button id="btnAddMaterial" class="btn btn-primary btn-block">+ Adicionar à peça</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Materiais da Peça</span>
+            <strong id="materialsTotalBadge">R$ 0,00</strong>
+          </div>
+          <div id="materialsList"></div>
+        </div>
+      </div>
+
+      <!-- TAB: Precificação -->
+      <div id="tab-pricing" class="hidden">
+        <div class="price-hero">
+          <div class="price-hero-label">Preço de Venda Sugerido</div>
+          <div class="price-hero-value" id="priceSuggested">R$ 0,00</div>
+          <div class="price-breakdown" id="priceBreakdown"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Parâmetros de Precificação</div>
+          <div class="form-grid">
+            <div class="form-group">
+              <label for="inpHourlyRate">Mão de obra (R$ / hora)</label>
+              <input id="inpHourlyRate" type="number" step="0.5" min="0" />
+            </div>
+            <div class="form-group">
+              <label for="inpOverhead">Custos fixos / Taxas (%)</label>
+              <input id="inpOverhead" type="number" step="1" min="0" />
+            </div>
+            <div class="form-group">
+              <label for="inpProfitMargin">Margem de lucro (%)</label>
+              <input id="inpProfitMargin" type="number" step="1" min="0" />
+            </div>
+            <div class="form-group">
+              <label for="inpDepositPaid">Sinal já pago (R$)</label>
+              <input id="inpDepositPaid" type="number" step="1" min="0" />
+            </div>
+          </div>
+          <div id="balanceDueRow" class="item-sub" style="margin-bottom:12px;"></div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button id="btnCopyQuote" class="btn btn-sage" style="flex:1;">📋 Copiar Orçamento</button>
+            <button id="btnSendWhats" class="btn btn-secondary" style="flex:1;">💬 WhatsApp</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB: Ficha Técnica & Cliente -->
+      <div id="tab-specs" class="hidden">
+        <div class="card">
+          <div class="card-title">Dados Gerais &amp; Encomenda</div>
+          <div class="form-grid">
+            <div class="form-group full">
+              <label for="specName">Nome da Peça</label>
+              <input id="specName" type="text" />
+            </div>
+            <div class="form-group">
+              <label for="specStatus">Status</label>
+              <select id="specStatus">
+                <option value="Em orçamento">Em orçamento</option>
+                <option value="Aguardando material">Aguardando material</option>
+                <option value="Em produção">Em produção</option>
+                <option value="Acabamento">Acabamento / Bloqueio</option>
+                <option value="Pronta entrega">Pronta entrega</option>
+                <option value="Entregue">Entregue</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="specDueDate">Data de entrega</label>
+              <input id="specDueDate" type="date" />
+            </div>
+            <div class="form-group">
+              <label for="specClientName">Cliente</label>
+              <input id="specClientName" type="text" placeholder="Opcional" />
+            </div>
+            <div class="form-group">
+              <label for="specClientPhone">WhatsApp do Cliente</label>
+              <input id="specClientPhone" type="tel" placeholder="51999999999" />
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">DNA Técnico do Crochê</div>
+          <div class="form-grid">
+            <div class="form-group">
+              <label for="specNeedle">Agulha (mm)</label>
+              <input id="specNeedle" type="text" placeholder="Ex: 5.5 mm" />
+            </div>
+            <div class="form-group">
+              <label for="specDifficulty">Dificuldade</label>
+              <select id="specDifficulty">
+                <option value="Iniciante">Iniciante</option>
+                <option value="Intermediário">Intermediário</option>
+                <option value="Avançado">Avançado</option>
+              </select>
+            </div>
+            <div class="form-group full">
+              <label for="specYarnType">Tipo / Espessura do Fio (Tex)</label>
+              <input id="specYarnType" type="text" placeholder="Ex: Fio de malha premium 25mm" />
+            </div>
+            <div class="form-group full">
+              <label for="specColorLot">Cor e Lote</label>
+              <input id="specColorLot" type="text" placeholder="Ex: Terracota 4456 - Lote 8821" />
+            </div>
+            <div class="form-group">
+              <label for="specGauge">Amostra (10x10 cm)</label>
+              <input id="specGauge" type="text" placeholder="Ex: 14 pts x 12 carr" />
+            </div>
+            <div class="form-group">
+              <label for="specFinalWeight">Peso final (g)</label>
+              <input id="specFinalWeight" type="number" placeholder="Ex: 480" />
+            </div>
+            <div class="form-group full">
+              <label for="specDimensions">Dimensões finais (A × L × P)</label>
+              <input id="specDimensions" type="text" placeholder="Ex: 24 cm × 30 cm × 10 cm" />
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="display:flex; gap:10px; justify-content:space-between;">
+          <button id="btnDuplicateProject" class="btn btn-secondary" style="flex:1;">Duplicar Peça</button>
+          <button id="btnDeleteProject" class="btn btn-danger" style="flex:1;">Excluir Peça</button>
+        </div>
+      </div>
+
+      <!-- TAB: Receita & Fotos -->
+      <div id="tab-recipe" class="hidden">
+        <div class="card">
+          <div class="card-title">Receita &amp; Anotações</div>
+          <div class="form-group">
+            <label for="recipeUrl">Link de Videoaula / PDF (YouTube, Drive, etc.)</label>
+            <div style="display:flex; gap:8px;">
+              <input id="recipeUrl" type="url" placeholder="https://youtube.com/..." />
+              <button id="btnOpenRecipeUrl" class="btn btn-secondary btn-sm">Abrir</button>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="recipeText">Passo a passo / Carreira a carreira</label>
+            <textarea id="recipeText" placeholder="Ex:&#10;Carr 1: 6 pb no anel mágico&#10;Carr 2: 6 aum (12)&#10;Carr 3: 1 pb, 1 aum (18)..."></textarea>
+          </div>
+          <div class="form-group">
+            <label for="careInstructions">Instruções de Lavagem e Cuidados (vai no resumo para cliente)</label>
+            <textarea id="careInstructions" style="min-height:76px;" placeholder="Lavar à mão com sabão neutro, não torcer, secar na horizontal à sombra."></textarea>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Galeria de Fotos (Comprimidas)</div>
+          <div class="form-grid" style="margin-bottom:10px;">
+            <div class="form-group" style="margin-bottom:0;">
+              <label for="photoCategory">Etapa da foto</label>
+              <select id="photoCategory">
+                <option value="Final">Foto Final</option>
+                <option value="Processo">Processo (WIP)</option>
+                <option value="Referência">Referência</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin-bottom:0; display:flex; align-items:flex-end;">
+              <label for="photoInput" class="btn btn-primary btn-block" style="margin:0; text-align:center;">📷 Adicionar Foto</label>
+              <input id="photoInput" type="file" accept="image/*" class="hidden" />
+            </div>
+          </div>
+          <div id="galleryGrid" class="gallery-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: Catálogo de Fios -->
+    <section id="viewYarns" class="hidden">
+      <div class="card">
+        <div class="card-title">Cadastrar Fio / Material Frequente</div>
+        <div class="form-grid">
+          <div class="form-group full">
+            <label for="yarnName">Nome / Marca do Fio</label>
+            <input id="yarnName" type="text" placeholder="Ex: Fio de Malha Extra Premium" />
+          </div>
+          <div class="form-group">
+            <label for="yarnColorLot">Cor e Lote</label>
+            <input id="yarnColorLot" type="text" placeholder="Ex: Off-White Lote 12" />
+          </div>
+          <div class="form-group">
+            <label for="yarnWeight">Peso fechado (g)</label>
+            <input id="yarnWeight" type="number" min="1" placeholder="500" />
+          </div>
+          <div class="form-group full">
+            <label for="yarnPrice">Preço pago no novelo (R$)</label>
+            <input id="yarnPrice" type="number" step="0.01" min="0" placeholder="29.90" />
+          </div>
+        </div>
+        <button id="btnAddYarn" class="btn btn-primary btn-block">+ Salvar no Catálogo</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Meu Catálogo</div>
+        <div id="yarnsList"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 4: Configurações & Backup -->
+    <section id="viewSettings" class="hidden">
+      <div class="card">
+        <div class="card-title">Padrões do Ateliê</div>
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="setHourlyRate">Valor hora padrão (R$)</label>
+            <input id="setHourlyRate" type="number" step="0.5" min="0" />
+          </div>
+          <div class="form-group">
+            <label for="setOverhead">Custos fixos padrão (%)</label>
+            <input id="setOverhead" type="number" step="1" min="0" />
+          </div>
+          <div class="form-group full">
+            <label for="setProfitMargin">Margem de lucro padrão (%)</label>
+            <input id="setProfitMargin" type="number" step="1" min="0" />
+          </div>
+          <div class="form-group full">
+            <label for="setCareDefault">Texto padrão de cuidados</label>
+            <textarea id="setCareDefault" style="min-height:76px;"></textarea>
+          </div>
+        </div>
+        <button id="btnSaveSettings" class="btn btn-primary btn-block">Salvar Padrões</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Backup &amp; Restauração (100% Offline)</div>
+        <p class="item-sub" style="margin-top:0;">
+          Todos os seus dados e fotos ficam salvos com segurança na memória interna deste aparelho (IndexedDB). Faça backups periódicos para guardar no Drive, iCloud ou WhatsApp.
+        </p>
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          <button id="btnExportBackup" class="btn btn-sage btn-block">⬇ Exportar Backup (.json)</button>
+          <label for="importBackupInput" class="btn btn-secondary btn-block" style="margin:0; text-align:center;">⬆ Restaurar Backup (.json)</label>
+          <input id="importBackupInput" type="file" accept="application/json,.json" class="hidden" />
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Como instalar na tela inicial</div>
+        <p class="item-sub" style="margin:0;">
+          <strong>Android (Chrome):</strong> Toque nos 3 pontinhos (⋮) e selecione <em>"Instalar aplicativo"</em> ou <em>"Adicionar à tela inicial"</em>.<br /><br />
+          <strong>iPhone / iPad (Safari):</strong> Toque no botão Compartilhar (quadrado com seta para cima) e escolha <em>"Adicionar à Tela de Início"</em>.
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <!-- Bottom Navigation -->
+  <nav class="bottom-nav" id="bottomNav">
+    <button class="nav-btn active" data-nav="projects">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+      <span>Peças</span>
+    </button>
+    <button class="nav-btn" data-nav="yarns">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M4.5 9.5c4.5 0 7.5 3 12 3"/><path d="M6 15.5c3.5-1 7.5-4.5 11.5-5.5"/></svg>
+      <span>Catálogo</span>
+    </button>
+    <button class="nav-btn" data-nav="settings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <span>Ajustes</span>
+    </button>
+  </nav>
+
+  <!-- Modal Genérico -->
+  <div id="modalBackdrop" class="modal-backdrop hidden">
+    <div class="modal-box" id="modalContent"></div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
