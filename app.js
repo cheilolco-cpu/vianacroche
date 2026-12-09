@@ -31,10 +31,10 @@
   }
 
   // =========================================================================
-  // 2. CAMADA DE BANCO DE DADOS LOCAL (IndexedDB v2 — migra v1 automaticamente)
+  // 2. BANCO DE DADOS LOCAL (IndexedDB v3 — migra v1/v2 automaticamente)
   // =========================================================================
   const DB_NAME = 'atelie_croche_db';
-  const DB_VERSION = 2;
+  const DB_VERSION = 3;
   let db = null;
 
   function openDB() {
@@ -52,6 +52,9 @@
           }
           if (!database.objectStoreNames.contains('inventory')) {
             database.createObjectStore('inventory', { keyPath: 'id' });
+          }
+          if (!database.objectStoreNames.contains('clients')) {
+            database.createObjectStore('clients', { keyPath: 'id' });
           }
           if (!database.objectStoreNames.contains('transactions')) {
             database.createObjectStore('transactions', { keyPath: 'id' });
@@ -76,7 +79,6 @@
         req.onerror = (e) => {
           const err = e.target.error;
           if (err && err.name === 'VersionError' && version) {
-            // Se o navegador já possui versão mais recente, abre sem forçar downgrade
             tryOpen(undefined);
             return;
           }
@@ -131,6 +133,17 @@
   // =========================================================================
   // 3. PADRÕES & ESTADO GLOBAL
   // =========================================================================
+  const DEFAULT_CATEGORIES = [
+    'Fio',
+    'Metais',
+    'Fechos',
+    'Zíper',
+    'Botão',
+    'Alças',
+    'Aviamento',
+    'Embalagem'
+  ];
+
   const DEFAULT_TEMPLATES = [
     {
       id: 'tpl_orcamento_padrao',
@@ -171,6 +184,7 @@
     backupReminderDays: 7,
     lastBackupAt: null,
     changesSinceBackup: 0,
+    productCategories: DEFAULT_CATEGORIES,
     messageTemplates: DEFAULT_TEMPLATES
   };
 
@@ -184,14 +198,11 @@
     'Entregue'
   ];
 
-  const STOCK_FILTERS = [
+  const CLIENT_FILTERS = [
     { key: 'all', label: 'Todos' },
-    { key: 'ok', label: 'Em estoque' },
-    { key: 'low', label: 'Estoque baixo' },
-    { key: 'out', label: 'Em falta' },
-    { key: 'Fio', label: 'Fios' },
-    { key: 'Aviamento', label: 'Aviamentos' },
-    { key: 'Embalagem', label: 'Embalagens' }
+    { key: 'owed', label: 'Deve (Em aberto)' },
+    { key: 'credit', label: 'Com saldo / crédito' },
+    { key: 'ok', label: 'Em dia' }
   ];
 
   const FIN_PERIODS = [
@@ -223,14 +234,17 @@
 
   const state = {
     projects: [],
+    clients: [],
     inventory: [],
     transactions: [],
     settings: { ...DEFAULT_SETTINGS },
-    currentView: 'projects', // 'projects' | 'detail' | 'stock' | 'finance' | 'settings'
+    currentView: 'projects', // 'projects' | 'detail' | 'clients' | 'stock' | 'finance' | 'settings'
     currentProjectId: null,
     currentDetailTab: 'timer',
     filterStatus: 'Todos',
     searchQuery: '',
+    clientFilter: 'all',
+    clientSearch: '',
     stockFilter: 'all',
     stockSearch: '',
     selectedStockItemId: null,
@@ -337,6 +351,35 @@
     return /^https?:\/\//i.test(u) ? u : `https://${u}`;
   }
 
+  function getInitials(name) {
+    const parts = String(name || '?').trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return '?';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  }
+
+  function getProductCategories() {
+    const list = state.settings.productCategories;
+    return Array.isArray(list) && list.length > 0 ? list : [...DEFAULT_CATEGORIES];
+  }
+
+  function getCategoryEmoji(category) {
+    const c = String(category || '').toLowerCase();
+    if (c.includes('fio') || c.includes('linha') || c.includes('barbante')) return '🧶';
+    if (c.includes('embal') || c.includes('sacol') || c.includes('tag') || c.includes('etiq')) return '🛍️';
+    if (c.includes('metal') || c.includes('corrent') || c.includes('argol') || c.includes('mosquet')) return '⛓️';
+    if (c.includes('fech') || c.includes('zíper') || c.includes('ziper') || c.includes('bot')) return '🔘';
+    if (c.includes('alç') || c.includes('alc') || c.includes('cour')) return '👜';
+    return '🧷';
+  }
+
+  function buildWhatsUrl(phone, text = '') {
+    const cleanPhone = String(phone || '').replace(/\D/g, '');
+    const prefix = cleanPhone ? (cleanPhone.startsWith('55') ? cleanPhone : `55${cleanPhone}`) : '';
+    const encoded = text ? `?text=${encodeURIComponent(text)}` : '';
+    return prefix ? `https://wa.me/${prefix}${encoded}` : `https://wa.me/${encoded}`;
+  }
+
   function showToast(msg) {
     const el = document.getElementById('toast');
     el.textContent = msg;
@@ -394,7 +437,7 @@
       return;
     }
 
-    const totalItems = state.projects.length + state.inventory.length;
+    const totalItems = state.projects.length + state.inventory.length + state.clients.length;
     if (totalItems === 0) {
       banner.classList.add('hidden');
       return;
@@ -423,8 +466,17 @@
   }
 
   // =========================================================================
-  // 6. LÓGICA DE ESTOQUE POR LOTES (PEPS / FIFO) & REAJUSTE DE PREÇO
+  // 6. ESTOQUE POR LOTES (PEPS / FIFO) + PREÇO PROMOCIONAL VS. VALOR COMUM
   // =========================================================================
+  function getLotRegularUnitPrice(lot) {
+    const reg = Number(lot.regularUnitPrice);
+    if (reg > 0) return reg;
+    const regTotal = Number(lot.regularTotalPaid);
+    const initQty = Number(lot.initialQty);
+    if (regTotal > 0 && initQty > 0) return regTotal / initQty;
+    return Number(lot.unitPrice) || 0;
+  }
+
   function getStockStats(item) {
     const lots = [...(item.lots || [])].sort((a, b) => {
       const da = String(a.date || '');
@@ -438,14 +490,24 @@
       (sum, l) => sum + Math.max(0, Number(l.remainingQty) || 0) * (Number(l.unitPrice) || 0),
       0
     );
+    const stockRegularValue = lots.reduce(
+      (sum, l) => sum + Math.max(0, Number(l.remainingQty) || 0) * getLotRegularUnitPrice(l),
+      0
+    );
 
     const latestLot = lots.length > 0 ? lots[lots.length - 1] : null;
     const prevLot = lots.length > 1 ? lots[lots.length - 2] : null;
-    const latestUnitPrice = latestLot ? Number(latestLot.unitPrice) || 0 : 0;
+
+    const latestUnitPrice = latestLot ? (Number(latestLot.unitPrice) || 0) : 0;
+    const latestRegularUnitPrice = latestLot ? getLotRegularUnitPrice(latestLot) : 0;
+    const isLatestPromo = latestRegularUnitPrice > latestUnitPrice + 0.00001;
 
     let priceChangePct = null;
-    if (latestLot && prevLot && prevLot.unitPrice > 0) {
-      priceChangePct = ((latestLot.unitPrice - prevLot.unitPrice) / prevLot.unitPrice) * 100;
+    if (latestLot && prevLot) {
+      const prevReg = getLotRegularUnitPrice(prevLot);
+      if (prevReg > 0) {
+        priceChangePct = ((latestRegularUnitPrice - prevReg) / prevReg) * 100;
+      }
     }
 
     const minStock = Number(item.minStock) || 0;
@@ -458,49 +520,64 @@
       lotsDesc: [...lots].reverse(),
       totalRemaining,
       stockValue,
+      stockRegularValue,
       latestLot,
       prevLot,
       latestUnitPrice,
+      latestRegularUnitPrice,
+      isLatestPromo,
       priceChangePct,
       status
     };
   }
 
-  // Simula ou aplica consumo PEPS (FIFO): consome lotes mais antigos primeiro
+  // Consome lotes mais antigos primeiro (PEPS):
+  // realCost = quanto você realmente pagou (valor promocional se houve)
+  // regularCost = valor comum/cheio que vai para o orçamento do cliente
   function simulateFifoConsumption(item, qtyNeeded) {
     const stats = getStockStats(item);
     let remainingToTake = Math.max(0, Number(qtyNeeded) || 0);
     const allocations = [];
     let realCost = 0;
+    let regularCost = 0;
 
     for (const lot of stats.lotsAsc) {
       if (remainingToTake <= 0.0001) break;
       const avail = Math.max(0, Number(lot.remainingQty) || 0);
       if (avail <= 0.0001) continue;
       const take = Math.min(avail, remainingToTake);
+      const paidU = Number(lot.unitPrice) || 0;
+      const regU = getLotRegularUnitPrice(lot);
+
       allocations.push({
         lotId: lot.id,
         qty: take,
-        unitPrice: Number(lot.unitPrice) || 0
+        unitPrice: paidU,
+        regularUnitPrice: regU
       });
-      realCost += take * (Number(lot.unitPrice) || 0);
+      realCost += take * paidU;
+      regularCost += take * regU;
       remainingToTake -= take;
     }
 
-    // Se faltou estoque para cobrir tudo, precifica a diferença pelo último preço de compra
     const shortfallQty = remainingToTake > 0.0001 ? remainingToTake : 0;
     if (shortfallQty > 0) {
       realCost += shortfallQty * stats.latestUnitPrice;
+      regularCost += shortfallQty * stats.latestRegularUnitPrice;
     }
 
-    const replacementCost = (Number(qtyNeeded) || 0) * stats.latestUnitPrice;
+    const replacementCost = (Number(qtyNeeded) || 0) * stats.latestRegularUnitPrice;
+    const promoSavings = Math.max(0, regularCost - realCost);
 
     return {
       allocations,
       shortfallQty,
       realCost,
+      regularCost,
       replacementCost,
-      latestUnitPrice: stats.latestUnitPrice
+      promoSavings,
+      latestUnitPrice: stats.latestUnitPrice,
+      latestRegularUnitPrice: stats.latestRegularUnitPrice
     };
   }
 
@@ -536,7 +613,6 @@
     return true;
   }
 
-  // Verifica se algum material vinculado ao estoque sofreu aumento de preço
   function checkProjectPriceHikes(project) {
     const hikes = [];
     let totalDiff = 0;
@@ -547,7 +623,7 @@
       if (!stockItem) continue;
       const stats = getStockStats(stockItem);
       const qty = m.mode === 'weight' ? (Number(m.usedWeightGrams ?? m.qty) || 0) : (Number(m.qty) || 0);
-      const currentReplacement = qty * stats.latestUnitPrice;
+      const currentReplacement = qty * stats.latestRegularUnitPrice;
       const currentQuote = Number(m.quoteCost ?? m.totalCost) || 0;
       const diff = currentReplacement - currentQuote;
 
@@ -567,7 +643,7 @@
   }
 
   // =========================================================================
-  // 7. CÁLCULOS DA PEÇA (Tempo, Materiais, Precificação, Pagamentos)
+  // 7. CÁLCULOS DA PEÇA & CÁLCULOS DE CLIENTES
   // =========================================================================
   function getProjectTotalMs(project) {
     const completed = (project.sessions || []).reduce((acc, s) => acc + (Number(s.durationMs) || 0), 0);
@@ -583,7 +659,6 @@
 
   function getProjectPaidTotal(project) {
     const txPaid = getProjectPayments(project.id).reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
-    // Compatibilidade com v1.0 se havia depositPaid sem lançamento no financeiro
     if (txPaid > 0) return txPaid;
     return Number(project.depositPaid) || 0;
   }
@@ -592,12 +667,14 @@
     const totalMs = getProjectTotalMs(project);
     const hours = totalMs / 3600000;
 
-    // Custo real (PEPS / histórico) vs Custo de orçamento (pode usar preço de reposição)
+    // realMaterialsCost = quanto você realmente pagou (valor promocional se comprou em promoção)
+    // quoteMaterialsCost = valor comum (fora de promoção) usado no orçamento para cliente
     const realMaterialsCost = (project.materials || []).reduce((acc, m) => acc + (Number(m.totalCost) || 0), 0);
     const quoteMaterialsCost = (project.materials || []).reduce(
       (acc, m) => acc + (Number(m.quoteCost ?? m.totalCost) || 0),
       0
     );
+    const promoSavings = Math.max(0, quoteMaterialsCost - realMaterialsCost);
 
     const hourlyRate = Number(project.hourlyRate) || 0;
     const laborCost = hours * hourlyRate;
@@ -612,6 +689,9 @@
     const override = Number(project.salePriceOverride);
     const finalPrice = override > 0 ? override : suggestedPrice;
 
+    // Lucro real total = o que sobra após descontar custo real pago dos materiais, mão de obra e custos fixos
+    const realProfitTotal = finalPrice - realMaterialsCost - laborCost - overheadCost;
+
     const depositPaid = getProjectPaidTotal(project);
     const balanceDue = Math.max(0, finalPrice - depositPaid);
 
@@ -620,16 +700,71 @@
       hours,
       realMaterialsCost,
       quoteMaterialsCost,
+      promoSavings,
       laborCost,
       subtotal,
       overheadCost,
       totalCost,
       profitValue,
+      realProfitTotal,
       suggestedPrice,
       finalPrice,
       hasOverride: override > 0,
       depositPaid,
       balanceDue
+    };
+  }
+
+  function getClientById(clientId) {
+    if (!clientId) return null;
+    return state.clients.find((c) => c.id === clientId) || null;
+  }
+
+  function getClientStats(client) {
+    const linkedProjects = state.projects
+      .filter((p) => p.clientId === client.id)
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+    let totalBought = 0;
+    let totalPaidPieces = 0;
+    let grossOwed = 0;
+    let overpaidPieces = 0;
+    let confirmedCount = 0;
+
+    linkedProjects.forEach((p) => {
+      const calc = calculatePricing(p);
+      const isConfirmed = p.status !== 'Em orçamento' || calc.depositPaid > 0;
+      totalPaidPieces += calc.depositPaid;
+      if (isConfirmed) {
+        confirmedCount++;
+        totalBought += calc.finalPrice;
+        if (calc.finalPrice > calc.depositPaid + 0.01) {
+          grossOwed += calc.finalPrice - calc.depositPaid;
+        } else if (calc.depositPaid > calc.finalPrice + 0.01) {
+          overpaidPieces += calc.depositPaid - calc.finalPrice;
+        }
+      }
+    });
+
+    const manualCredit = Number(client.creditBalance) || 0;
+    const rawNet = (manualCredit + overpaidPieces) - grossOwed;
+    const amountOwed = rawNet < -0.04 ? Math.abs(rawNet) : 0;
+    const availableCredit = rawNet > 0.04 ? rawNet : 0;
+
+    let status = 'ok';
+    if (amountOwed > 0.04) status = 'owed';
+    else if (availableCredit > 0.04) status = 'credit';
+
+    return {
+      projects: linkedProjects,
+      confirmedCount,
+      totalBought,
+      totalPaidPieces,
+      grossOwed,
+      manualCredit,
+      amountOwed,
+      availableCredit,
+      status
     };
   }
 
@@ -643,6 +778,15 @@
     const idx = state.projects.findIndex((p) => p.id === project.id);
     if (idx >= 0) state.projects[idx] = project;
     else state.projects.unshift(project);
+    if (trackChange) await markDataChanged();
+  }
+
+  async function saveClient(client, trackChange = true) {
+    client.updatedAt = Date.now();
+    await dbPut('clients', client);
+    const idx = state.clients.findIndex((c) => c.id === client.id);
+    if (idx >= 0) state.clients[idx] = client;
+    else state.clients.unshift(client);
     if (trackChange) await markDataChanged();
   }
 
@@ -675,13 +819,14 @@
 
   function renderMessageFromTemplate(templateBody, project, includeCare = true) {
     const c = calculatePricing(project);
+    const linkedClient = getClientById(project.clientId);
     const materialStr = project.yarnType
       ? `${project.yarnType}${project.colorLot ? ` (${project.colorLot})` : ''}`
       : '';
     const careText = includeCare ? (project.careInstructions || state.settings.careDefault || '').trim() : '';
 
     const vars = {
-      cliente: (project.clientName || 'cliente').trim(),
+      cliente: (project.clientName || (linkedClient ? linkedClient.name : '') || 'cliente').trim(),
       peca: (project.name || 'Peça de Crochê').trim(),
       valor: formatBRL(c.finalPrice),
       sinal: c.depositPaid > 0 ? formatBRL(c.depositPaid) : '',
@@ -689,6 +834,7 @@
       entrega: project.dueDate ? formatDateBR(project.dueDate) : '',
       material: materialStr,
       dimensoes: (project.dimensions || '').trim(),
+      endereco: linkedClient && linkedClient.address ? linkedClient.address.trim() : '',
       pix: (state.settings.pixKey || '').trim(),
       cuidados: careText
     };
@@ -699,11 +845,9 @@
     for (let i = 0; i < lines.length; i++) {
       let line = lines[i];
 
-      // Se a linha contém uma variável opcional que está vazia, omite a linha inteira para não deixar campos em branco
-      const optionalKeys = ['sinal', 'entrega', 'material', 'dimensoes', 'pix', 'cuidados'];
+      const optionalKeys = ['sinal', 'entrega', 'material', 'dimensoes', 'endereco', 'pix', 'cuidados'];
       const hasEmptyOptional = optionalKeys.some((k) => line.includes(`{${k}}`) && !vars[k]);
       if (hasEmptyOptional) {
-        // Se for {cuidados} vazio, remove também o cabeçalho de cuidados imediatamente anterior, se houver
         if (line.includes('{cuidados}') && output.length > 0 && /cuidado/i.test(output[output.length - 1])) {
           output.pop();
         }
@@ -741,6 +885,7 @@
 
     document.getElementById('viewProjects').classList.toggle('hidden', view !== 'projects');
     document.getElementById('viewDetail').classList.toggle('hidden', view !== 'detail');
+    document.getElementById('viewClients').classList.toggle('hidden', view !== 'clients');
     document.getElementById('viewStock').classList.toggle('hidden', view !== 'stock');
     document.getElementById('viewFinance').classList.toggle('hidden', view !== 'finance');
     document.getElementById('viewSettings').classList.toggle('hidden', view !== 'settings');
@@ -762,6 +907,11 @@
         btnTopAction.textContent = '+ Peça';
         btnTopAction.classList.remove('hidden');
         renderProjectsView();
+      } else if (view === 'clients') {
+        topTitle.textContent = 'Clientes';
+        btnTopAction.textContent = '+ Cliente';
+        btnTopAction.classList.remove('hidden');
+        renderClientsView();
       } else if (view === 'stock') {
         topTitle.textContent = 'Estoque & Catálogo';
         btnTopAction.textContent = '+ Produto';
@@ -798,6 +948,10 @@
     });
     if (tabName === 'materials') renderMaterialsTab();
     if (tabName === 'pricing') renderPricingTab();
+    if (tabName === 'specs') {
+      const p = getCurrentProject();
+      if (p) populateSpecClientSelect(p);
+    }
   }
 
   // =========================================================================
@@ -834,9 +988,11 @@
       .filter((p) => state.filterStatus === 'Todos' || p.status === state.filterStatus)
       .filter((p) => {
         if (!q) return true;
+        const linked = getClientById(p.clientId);
         return (
           (p.name || '').toLowerCase().includes(q) ||
           (p.clientName || '').toLowerCase().includes(q) ||
+          (linked && (linked.name || '').toLowerCase().includes(q)) ||
           (p.yarnType || '').toLowerCase().includes(q) ||
           (p.colorLot || '').toLowerCase().includes(q)
         );
@@ -862,6 +1018,8 @@
     listEl.innerHTML = filtered.map((p) => {
       const calc = calculatePricing(p);
       const hikes = checkProjectPriceHikes(p);
+      const linked = getClientById(p.clientId);
+      const displayClient = linked ? linked.name : p.clientName;
       const cover = p.images && p.images.length > 0 ? p.images[0].dataUrl : null;
       const isRunning = Boolean(p.activeSessionStart);
       const dueStr = p.dueDate ? ` · Entrega ${formatDateBR(p.dueDate)}` : '';
@@ -875,12 +1033,13 @@
             <div style="display:flex; gap:5px; flex-wrap:wrap;">
               <span class="status-pill ${slugStatus(p.status)}">${escapeHtml(p.status)}</span>
               ${isRunning ? '<span class="status-pill" style="background:var(--sage);color:#fff;">● Cronometrando</span>' : ''}
+              ${calc.promoSavings > 0.04 ? `<span class="status-pill promo">🏷️ +${formatBRL(calc.promoSavings)} promo</span>` : ''}
               ${hikes.hikes.length > 0 ? '<span class="status-pill up">▲ Material subiu</span>' : ''}
             </div>
             <div class="project-stats">
               <span>⏱ <strong>${formatShortDuration(calc.totalMs)}</strong></span>
               <span>💰 <strong>${formatBRL(calc.finalPrice)}</strong></span>
-              ${p.clientName ? `<span>👤 ${escapeHtml(p.clientName)}${escapeHtml(dueStr)}</span>` : (dueStr ? `<span>📅 ${escapeHtml(dueStr.replace(' · ', ''))}</span>` : '')}
+              ${displayClient ? `<span>👤 ${escapeHtml(displayClient)}${escapeHtml(dueStr)}</span>` : (dueStr ? `<span>📅 ${escapeHtml(dueStr.replace(' · ', ''))}</span>` : '')}
             </div>
           </div>
         </article>
@@ -891,12 +1050,74 @@
   // =========================================================================
   // 11. RENDERIZAÇÃO: DETALHES DA PEÇA
   // =========================================================================
+  function populateManualMatCategorySelect() {
+    const sel = document.getElementById('matCategory');
+    if (!sel) return;
+    const prev = sel.value;
+    const cats = getProductCategories();
+    sel.innerHTML = cats.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+    if (prev && cats.includes(prev)) sel.value = prev;
+  }
+
+  function populateSpecClientSelect(p) {
+    const sel = document.getElementById('specClientId');
+    if (!sel) return;
+    const sorted = [...state.clients].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+    sel.innerHTML = `<option value="">— Sem cliente cadastrado (Pronta entrega / Avulso) —</option>` +
+      sorted.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}${c.phone ? ` (${escapeHtml(c.phone)})` : ''}</option>`).join('');
+    sel.value = p.clientId || '';
+
+    const infoEl = document.getElementById('specLinkedClientInfo');
+    const linked = getClientById(p.clientId);
+    if (linked) {
+      const st = getClientStats(linked);
+      let finTxt = '<span class="status-pill ok">Em dia</span>';
+      if (st.amountOwed > 0.04) finTxt = `<span class="status-pill out">Deve ${formatBRL(st.amountOwed)}</span>`;
+      else if (st.availableCredit > 0.04) finTxt = `<span class="status-pill blue">Saldo/Crédito ${formatBRL(st.availableCredit)}</span>`;
+
+      infoEl.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <div>
+            <strong>${escapeHtml(linked.name)}</strong> ${finTxt}
+            ${linked.address ? `<div class="item-sub">📍 ${escapeHtml(linked.address)}</div>` : ''}
+          </div>
+          <button type="button" class="btn btn-secondary btn-xs" id="btnOpenLinkedClientCard">Ver ficha</button>
+        </div>
+      `;
+      infoEl.classList.remove('hidden');
+      document.getElementById('btnOpenLinkedClientCard').onclick = () => openClientDetailModal(linked);
+    } else if (p.clientName && p.clientName.trim()) {
+      infoEl.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span class="item-sub">"${escapeHtml(p.clientName)}" ainda não está na aba Clientes.</span>
+          <button type="button" class="btn btn-primary btn-xs" id="btnPromoteClientSpec">Cadastrar cliente</button>
+        </div>
+      `;
+      infoEl.classList.remove('hidden');
+      document.getElementById('btnPromoteClientSpec').onclick = () => {
+        openClientModal({ name: p.clientName.trim(), phone: p.clientPhone || '' }, async (saved) => {
+          p.clientId = saved.id;
+          p.clientName = saved.name;
+          p.clientPhone = saved.phone || '';
+          document.getElementById('specClientName').value = p.clientName;
+          document.getElementById('specClientPhone').value = p.clientPhone;
+          await saveProject(p);
+          populateSpecClientSelect(p);
+        }, true);
+      };
+    } else {
+      infoEl.classList.add('hidden');
+      infoEl.innerHTML = '';
+    }
+  }
+
   function renderDetail() {
     const p = getCurrentProject();
     if (!p) return switchView('projects');
 
     document.getElementById('topTitle').textContent = p.name;
     state.selectedStockItemId = null;
+    populateManualMatCategorySelect();
     switchDetailTab(state.currentDetailTab);
 
     // Timer & Counter
@@ -920,6 +1141,7 @@
     document.getElementById('specDueDate').value = p.dueDate || '';
     document.getElementById('specClientName').value = p.clientName || '';
     document.getElementById('specClientPhone').value = p.clientPhone || '';
+    populateSpecClientSelect(p);
     document.getElementById('specNeedle').value = p.needleMm || '';
     document.getElementById('specDifficulty').value = p.difficulty || 'Intermediário';
     document.getElementById('specYarnType').value = p.yarnType || '';
@@ -1018,10 +1240,10 @@
       <div style="display:flex; flex-direction:column; gap:8px;">
         <div>
           <strong>⚠️ Material reajustado no estoque!</strong><br />
-          ${escapeHtml(names)}${extra} subiu de preço desde a última compra. Para novos orçamentos, a reposição acrescenta <strong>+${formatBRL(totalDiff)}</strong> no custo.
+          ${escapeHtml(names)}${extra} teve aumento no valor comum. Para novos orçamentos, a reposição acrescenta <strong>+${formatBRL(totalDiff)}</strong> no custo.
         </div>
         <div>
-          <button class="btn btn-amber btn-xs" data-apply-replacement="1">Atualizar orçamento pelo preço atual</button>
+          <button class="btn btn-amber btn-xs" data-apply-replacement="1">Atualizar orçamento pelo valor atual</button>
         </div>
       </div>
     `;
@@ -1032,6 +1254,7 @@
     const p = getCurrentProject();
     if (!p) return;
 
+    populateManualMatCategorySelect();
     renderReajusteBanner('matReajusteAlert', p);
     renderSelectedStockBox();
 
@@ -1047,9 +1270,7 @@
 
     listEl.innerHTML = mats.map((m) => {
       const qtyVal = m.mode === 'weight' ? (m.usedWeightGrams ?? m.qty) : m.qty;
-      let detail = m.mode === 'weight'
-        ? `${qtyVal}g usados`
-        : `${qtyVal} un`;
+      let detail = m.mode === 'weight' ? `${qtyVal}g usados` : `${qtyVal} un`;
 
       if (m.stockItemId) {
         detail += m.deductedFromStock ? ' · Baixado do estoque (PEPS)' : ' · Estoque (sem baixa)';
@@ -1061,16 +1282,20 @@
 
       const realC = Number(m.totalCost) || 0;
       const quoteC = Number(m.quoteCost ?? m.totalCost) || 0;
-      const updatedNotice = Math.abs(quoteC - realC) > 0.04
-        ? `<div class="item-sub" style="color:var(--amber);">Custo real PEPS: ${formatBRL(realC)} · Orçamento atualizado: ${formatBRL(quoteC)}</div>`
-        : '';
+      const diff = quoteC - realC;
+      let extraLine = '';
+      if (diff > 0.04) {
+        extraLine = `<div class="item-sub" style="color:var(--purple);font-weight:600;">🏷️ Promoção/Orçamento: pago ${formatBRL(realC)} · orçado ${formatBRL(quoteC)} (ganho extra +${formatBRL(diff)})</div>`;
+      } else if (diff < -0.04) {
+        extraLine = `<div class="item-sub" style="color:var(--amber);">Custo real PEPS: ${formatBRL(realC)} · Orçamento: ${formatBRL(quoteC)}</div>`;
+      }
 
       return `
         <div class="item-row">
           <div class="item-info">
             <div class="item-title">${escapeHtml(m.name)} <span class="status-pill">${escapeHtml(m.category)}</span></div>
             <div class="item-sub">${escapeHtml(detail)}</div>
-            ${updatedNotice}
+            ${extraLine}
           </div>
           <div class="item-right">
             <strong>${formatBRL(quoteC)}</strong>
@@ -1105,8 +1330,12 @@
     document.getElementById('selStockTitle').textContent = item.colorLot
       ? `${item.name} (${item.colorLot})`
       : item.name;
+    let priceInfo = `Valor orçamento: <strong>${formatUnitCost(stats.latestRegularUnitPrice, item.unitType)}</strong>`;
+    if (stats.isLatestPromo) {
+      priceInfo += ` · Pago promo: <strong>${formatUnitCost(stats.latestUnitPrice, item.unitType)}</strong>`;
+    }
     document.getElementById('selStockInfo').innerHTML =
-      `Saldo: <strong>${formatQty(stats.totalRemaining, item.unitType)}</strong> · Último preço: <strong>${formatUnitCost(stats.latestUnitPrice, item.unitType)}</strong>` +
+      `Saldo: <strong>${formatQty(stats.totalRemaining, item.unitType)}</strong> · ${priceInfo}` +
       (stats.status === 'out' ? ' · <span style="color:var(--danger);font-weight:700;">EM FALTA</span>' : '');
     document.getElementById('selStockUseLabel').textContent =
       item.unitType === 'g' ? 'Gramas usadas nesta peça (g)' : 'Unidades usadas nesta peça';
@@ -1121,17 +1350,19 @@
 
     const qty = Number(document.getElementById('selStockUseQty').value) || 0;
     if (qty <= 0) {
-      previewEl.textContent = 'Informe a quantidade para ver o custo calculado por lote.';
+      previewEl.textContent = 'Informe a quantidade para ver o custo real e o valor de orçamento.';
       return;
     }
 
     const sim = simulateFifoConsumption(item, qty);
-    let txt = `Custo real (PEPS): <strong>${formatBRL(sim.realCost)}</strong>`;
-    if (Math.abs(sim.replacementCost - sim.realCost) > 0.04) {
-      txt += ` · Pelo preço de reposição: <strong>${formatBRL(sim.replacementCost)}</strong>`;
+    let txt = `Orçamento cliente: <strong>${formatBRL(sim.regularCost)}</strong>`;
+    if (sim.promoSavings > 0.04) {
+      txt += ` · Custo real pago: <strong>${formatBRL(sim.realCost)}</strong> · <span style="color:var(--purple);font-weight:700;">🏷️ +${formatBRL(sim.promoSavings)} lucro da promoção</span>`;
+    } else if (Math.abs(sim.replacementCost - sim.regularCost) > 0.04) {
+      txt += ` · Preço reposição atual: <strong>${formatBRL(sim.replacementCost)}</strong>`;
     }
     if (sim.shortfallQty > 0) {
-      txt += `<br /><span style="color:var(--amber);">⚠️ Faltam ${formatQty(sim.shortfallQty, item.unitType)} no estoque — diferença calculada pelo último preço de compra.</span>`;
+      txt += `<br /><span style="color:var(--amber);">⚠️ Faltam ${formatQty(sim.shortfallQty, item.unitType)} no estoque — diferença calculada pelo último lote.</span>`;
     }
     previewEl.innerHTML = txt;
   }
@@ -1145,11 +1376,20 @@
       : 'Preço de Venda Sugerido';
     document.getElementById('priceSuggested').textContent = formatBRL(c.finalPrice);
     document.getElementById('priceBreakdown').innerHTML = `
-      <div>Materiais: <strong>${formatBRL(c.quoteMaterialsCost)}</strong></div>
+      <div>Materiais (orç.): <strong>${formatBRL(c.quoteMaterialsCost)}</strong></div>
       <div>Mão de obra (${c.hours.toFixed(2)}h): <strong>${formatBRL(c.laborCost)}</strong></div>
       <div>Custos fixos (${p.overheadPercent || 0}%): <strong>${formatBRL(c.overheadCost)}</strong></div>
       <div>Lucro (${p.profitMargin || 0}%): <strong>${formatBRL(c.profitValue)}</strong></div>
     `;
+
+    const promoEl = document.getElementById('pricePromoHighlight');
+    if (c.promoSavings > 0.04) {
+      promoEl.innerHTML = `🏷️ <strong>Ganho extra de promoção: +${formatBRL(c.promoSavings)}</strong> (custo real pago: ${formatBRL(c.realMaterialsCost)}) · Lucro real total: <strong>${formatBRL(c.realProfitTotal)}</strong>`;
+      promoEl.classList.remove('hidden');
+    } else {
+      promoEl.classList.add('hidden');
+      promoEl.innerHTML = '';
+    }
   }
 
   function renderPricingTab() {
@@ -1185,7 +1425,6 @@
       `).join('');
     }
 
-    // Mensagens Padrão
     populateTemplateSelector();
     refreshQuotePreview();
   }
@@ -1237,7 +1476,379 @@
   }
 
   // =========================================================================
-  // 12. RENDERIZAÇÃO: ESTOQUE / CATÁLOGO (FOTOS, LINKS, LOTES PEPS)
+  // 12. RENDERIZAÇÃO: CLIENTES (CRM, COMPRAS, DÉBITO, SALDO/CRÉDITO)
+  // =========================================================================
+  function renderClientsView() {
+    let totalToReceive = 0;
+    let totalCredits = 0;
+
+    state.clients.forEach((c) => {
+      const st = getClientStats(c);
+      totalToReceive += st.amountOwed;
+      totalCredits += st.availableCredit;
+    });
+
+    document.getElementById('clientsKpis').innerHTML = `
+      <div class="kpi-card">
+        <div class="kpi-val">${state.clients.length}</div>
+        <div class="kpi-lbl">Clientes</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val ${totalToReceive > 0 ? 'danger' : 'sage'}">${formatBRL(totalToReceive)}</div>
+        <div class="kpi-lbl">A receber</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val blue">${formatBRL(totalCredits)}</div>
+        <div class="kpi-lbl">Em créditos</div>
+      </div>
+    `;
+
+    document.getElementById('clientFilterChips').innerHTML = CLIENT_FILTERS.map((f) => `
+      <button class="chip ${state.clientFilter === f.key ? 'active' : ''}" data-client-filter="${f.key}">
+        ${escapeHtml(f.label)}
+      </button>
+    `).join('');
+
+    const q = state.clientSearch.trim().toLowerCase();
+    const filtered = state.clients
+      .filter((c) => {
+        const st = getClientStats(c);
+        if (state.clientFilter === 'owed') return st.status === 'owed';
+        if (state.clientFilter === 'credit') return st.status === 'credit';
+        if (state.clientFilter === 'ok') return st.status === 'ok';
+        return true;
+      })
+      .filter((c) => {
+        if (!q) return true;
+        return (
+          (c.name || '').toLowerCase().includes(q) ||
+          (c.phone || '').toLowerCase().includes(q) ||
+          (c.address || '').toLowerCase().includes(q) ||
+          (c.instagram || '').toLowerCase().includes(q) ||
+          (c.email || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+
+    const listEl = document.getElementById('clientsList');
+    if (filtered.length === 0) {
+      listEl.innerHTML = `
+        <div class="empty-state card">
+          <div style="font-size:2.3rem;">👥</div>
+          <h3>Nenhum cliente cadastrado</h3>
+          <p>Toque em <strong>+ Cliente</strong> no topo para cadastrar dados, endereço, acompanhar compras, pendências e créditos.</p>
+        </div>
+      `;
+      return;
+    }
+
+    listEl.innerHTML = filtered.map((c) => {
+      const st = getClientStats(c);
+      let badgeHtml = '<span class="status-pill ok">Em dia</span>';
+      if (st.amountOwed > 0.04) {
+        badgeHtml = `<span class="status-pill out">Deve ${formatBRL(st.amountOwed)}</span>`;
+      } else if (st.availableCredit > 0.04) {
+        badgeHtml = `<span class="status-pill blue">Saldo ${formatBRL(st.availableCredit)}</span>`;
+      }
+
+      return `
+        <div class="stock-card">
+          <div class="stock-top">
+            <div class="client-avatar">${escapeHtml(getInitials(c.name))}</div>
+            <div class="project-meta">
+              <div class="project-name">${escapeHtml(c.name)}</div>
+              <div class="item-sub">
+                ${c.phone ? `📱 ${escapeHtml(c.phone)}` : 'Sem telefone'}${c.instagram ? ` · ${escapeHtml(c.instagram)}` : ''}
+              </div>
+              ${c.address ? `<div class="item-sub" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">📍 ${escapeHtml(c.address)}</div>` : ''}
+              <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:5px;">
+                ${badgeHtml}
+                <span class="status-pill">${st.projects.length} ${st.projects.length === 1 ? 'peça' : 'peças'}</span>
+              </div>
+              <div class="project-stats">
+                <span>Comprou: <strong>${formatBRL(st.totalBought)}</strong></span>
+                <span>Pago: <strong style="color:var(--sage);">${formatBRL(st.totalPaidPieces)}</strong></span>
+              </div>
+            </div>
+          </div>
+          <div class="stock-actions">
+            <button class="btn btn-primary btn-xs" data-view-client="${escapeHtml(c.id)}">👤 Ficha &amp; Histórico</button>
+            <button class="btn btn-sage btn-xs" data-newproj-client="${escapeHtml(c.id)}">+ Peça</button>
+            ${c.phone ? `<a class="btn btn-secondary btn-xs" href="${escapeHtml(buildWhatsUrl(c.phone))}" target="_blank" rel="noopener">💬 Whats</a>` : ''}
+            <button class="btn btn-secondary btn-xs" data-edit-client="${escapeHtml(c.id)}">✏️ Editar</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function openClientModal(editClient = null, onSavedCallback = null, forceCreate = false) {
+    const isEdit = Boolean(editClient && editClient.id && !forceCreate);
+    const seed = editClient || {};
+
+    openModal(`
+      <h3 style="margin:0 0 12px;">${isEdit ? 'Editar Cliente' : 'Novo Cliente'}</h3>
+      <div class="form-grid">
+        <div class="form-group full">
+          <label for="cliName">Nome completo *</label>
+          <input id="cliName" type="text" value="${escapeHtml(seed.name || '')}" placeholder="Ex: Maria Clara Silva" autofocus />
+        </div>
+        <div class="form-group">
+          <label for="cliPhone">WhatsApp / Telefone</label>
+          <input id="cliPhone" type="tel" value="${escapeHtml(seed.phone || '')}" placeholder="51999999999" />
+        </div>
+        <div class="form-group">
+          <label for="cliInstagram">Instagram (opcional)</label>
+          <input id="cliInstagram" type="text" value="${escapeHtml(seed.instagram || '')}" placeholder="@mariaclara" />
+        </div>
+        <div class="form-group full">
+          <label for="cliEmail">E-mail (opcional)</label>
+          <input id="cliEmail" type="email" value="${escapeHtml(seed.email || '')}" placeholder="maria@email.com" />
+        </div>
+        <div class="form-group full">
+          <label for="cliAddress">Endereço completo (rua, nº, bairro, cidade, CEP)</label>
+          <textarea id="cliAddress" style="min-height:66px;" placeholder="Rua Exemplo, 123 - Centro - Canoas/RS">${escapeHtml(seed.address || '')}</textarea>
+        </div>
+        <div class="form-group full">
+          <label for="cliCredit">Saldo / Crédito avulso na loja (R$)</label>
+          <input id="cliCredit" type="number" step="0.01" min="0" value="${Number(seed.creditBalance || 0)}" placeholder="0.00" />
+        </div>
+        <div class="form-group full">
+          <label for="cliNotes">Observações / Preferências</label>
+          <textarea id="cliNotes" style="min-height:64px;" placeholder="Ex: Prefere alças de couro caramelo, entrega à tarde...">${escapeHtml(seed.notes || '')}</textarea>
+        </div>
+      </div>
+      <div style="display:flex; gap:8px; margin-top:10px;">
+        <button id="btnCancelCli" class="btn btn-secondary" style="flex:1;">Cancelar</button>
+        ${isEdit ? '<button id="btnDelCli" class="btn btn-danger">Excluir</button>' : ''}
+        <button id="btnSaveCli" class="btn btn-primary" style="flex:1;">Salvar</button>
+      </div>
+    `);
+
+    document.getElementById('btnCancelCli').onclick = closeModal;
+
+    if (isEdit) {
+      document.getElementById('btnDelCli').onclick = async () => {
+        if (!confirm(`Excluir cliente "${editClient.name}"? As peças vinculadas continuarão salvas com o nome dela.`)) return;
+        await dbDelete('clients', editClient.id);
+        state.clients = state.clients.filter((c) => c.id !== editClient.id);
+        // Mantém nome/telefone nas peças mas limpa referência de ID
+        for (const p of state.projects) {
+          if (p.clientId === editClient.id) {
+            p.clientId = '';
+            await saveProject(p, false);
+          }
+        }
+        await markDataChanged();
+        closeModal();
+        renderClientsView();
+        showToast('Cliente excluído.');
+      };
+    }
+
+    document.getElementById('btnSaveCli').onclick = async () => {
+      const name = document.getElementById('cliName').value.trim();
+      if (!name) return showToast('Informe o nome do cliente.');
+
+      const phone = document.getElementById('cliPhone').value.trim();
+      const instagram = document.getElementById('cliInstagram').value.trim();
+      const email = document.getElementById('cliEmail').value.trim();
+      const address = document.getElementById('cliAddress').value.trim();
+      const creditBalance = Math.max(0, Number(document.getElementById('cliCredit').value) || 0);
+      const notes = document.getElementById('cliNotes').value.trim();
+
+      let saved;
+      if (isEdit) {
+        saved = { ...editClient, name, phone, instagram, email, address, creditBalance, notes };
+        await saveClient(saved);
+        // Sincroniza nome/telefone nas peças vinculadas
+        for (const p of state.projects) {
+          if (p.clientId === saved.id) {
+            p.clientName = saved.name;
+            p.clientPhone = saved.phone;
+            await saveProject(p, false);
+          }
+        }
+      } else {
+        saved = {
+          id: uid(),
+          name,
+          phone,
+          instagram,
+          email,
+          address,
+          creditBalance,
+          notes,
+          createdAt: Date.now(),
+          updatedAt: Date.now()
+        };
+        await saveClient(saved);
+      }
+
+      closeModal();
+      if (state.currentView === 'clients') renderClientsView();
+      if (typeof onSavedCallback === 'function') {
+        await onSavedCallback(saved);
+      }
+      showToast(isEdit ? 'Cliente atualizado!' : 'Cliente cadastrado!');
+    };
+  }
+
+  function openClientDetailModal(client) {
+    const fresh = getClientById(client.id) || client;
+    const st = getClientStats(fresh);
+
+    openModal(`
+      <div style="display:flex; align-items:center; gap:12px; margin-bottom:12px;">
+        <div class="client-avatar">${escapeHtml(getInitials(fresh.name))}</div>
+        <div style="min-width:0; flex:1;">
+          <h3 style="margin:0;">${escapeHtml(fresh.name)}</h3>
+          <div class="item-sub">
+            ${fresh.phone ? `📱 ${escapeHtml(fresh.phone)}` : 'Sem telefone'}${fresh.instagram ? ` · ${escapeHtml(fresh.instagram)}` : ''}
+          </div>
+        </div>
+      </div>
+
+      ${fresh.address ? `<div class="item-sub" style="margin-bottom:6px;"><strong>📍 Endereço:</strong> ${escapeHtml(fresh.address)}</div>` : ''}
+      ${fresh.email ? `<div class="item-sub" style="margin-bottom:6px;"><strong>✉️ E-mail:</strong> ${escapeHtml(fresh.email)}</div>` : ''}
+      ${fresh.notes ? `<div class="item-sub" style="margin-bottom:10px;"><strong>📝 Obs:</strong> ${escapeHtml(fresh.notes)}</div>` : ''}
+
+      <div class="kpi-grid-2" style="margin-top:10px; margin-bottom:10px;">
+        <div class="kpi-card">
+          <div class="kpi-val">${formatBRL(st.totalBought)}</div>
+          <div class="kpi-lbl">Já comprou (${st.confirmedCount})</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val sage">${formatBRL(st.totalPaidPieces)}</div>
+          <div class="kpi-lbl">Já pagou</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val ${st.amountOwed > 0.04 ? 'danger' : 'sage'}">${formatBRL(st.amountOwed)}</div>
+          <div class="kpi-lbl">O que deve</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val blue">${formatBRL(st.availableCredit)}</div>
+          <div class="kpi-lbl">Saldo / Crédito</div>
+        </div>
+      </div>
+
+      ${st.manualCredit > 0.04 && st.grossOwed > 0.04 ? `
+        <div class="item-sub" style="margin-bottom:10px;">
+          ℹ️ Crédito de ${formatBRL(st.manualCredit)} abatido automaticamente do total em aberto nas peças (${formatBRL(st.grossOwed)}).
+        </div>
+      ` : ''}
+
+      <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:14px;">
+        <button id="btnCliAdjustCredit" class="btn btn-blue btn-xs">💳 Ajustar Saldo/Crédito</button>
+        <button id="btnCliNewProj" class="btn btn-sage btn-xs">+ Nova Peça</button>
+        ${fresh.phone ? `<a class="btn btn-secondary btn-xs" href="${escapeHtml(buildWhatsUrl(fresh.phone))}" target="_blank" rel="noopener">💬 WhatsApp</a>` : ''}
+        <button id="btnCliEditFromDetail" class="btn btn-secondary btn-xs">✏️ Editar Dados</button>
+      </div>
+
+      <div class="item-title" style="margin-bottom:6px;">Peças desta cliente (${st.projects.length})</div>
+      <div style="max-height:32vh; overflow-y:auto; border-top:1px solid var(--border);">
+        ${st.projects.length === 0 ? '<div class="item-sub" style="padding:10px 0;">Nenhuma peça vinculada ainda.</div>' : st.projects.map((p) => {
+          const calc = calculatePricing(p);
+          return `
+            <div class="item-row" style="cursor:pointer;" data-jump-proj="${escapeHtml(p.id)}">
+              <div class="item-info">
+                <div class="item-title">${escapeHtml(p.name)} <span class="status-pill ${slugStatus(p.status)}">${escapeHtml(p.status)}</span></div>
+                <div class="item-sub">Valor: ${formatBRL(calc.finalPrice)} · Pago: ${formatBRL(calc.depositPaid)}${calc.balanceDue > 0.04 ? ` · Falta: ${formatBRL(calc.balanceDue)}` : ''}</div>
+              </div>
+              <span style="color:var(--primary);font-weight:700;">›</span>
+            </div>
+          `;
+        }).join('')}
+      </div>
+
+      <button id="btnCloseCliDetail" class="btn btn-secondary btn-block" style="margin-top:12px;">Fechar</button>
+    `);
+
+    document.getElementById('btnCloseCliDetail').onclick = closeModal;
+    document.getElementById('btnCliEditFromDetail').onclick = () => {
+      openClientModal(fresh, () => openClientDetailModal(fresh));
+    };
+    document.getElementById('btnCliNewProj').onclick = () => {
+      closeModal();
+      openNewProjectModal(fresh.id);
+    };
+    document.getElementById('btnCliAdjustCredit').onclick = () => openClientCreditModal(fresh);
+    document.querySelectorAll('[data-jump-proj]').forEach((row) => {
+      row.onclick = () => {
+        closeModal();
+        state.currentDetailTab = 'pricing';
+        switchView('detail', row.dataset.jumpProj);
+      };
+    });
+  }
+
+  function openClientCreditModal(client) {
+    const fresh = getClientById(client.id) || client;
+    openModal(`
+      <h3 style="margin:0 0 6px;">Saldo / Crédito — ${escapeHtml(fresh.name)}</h3>
+      <p class="item-sub" style="margin:0 0 12px;">
+        Crédito avulso atual registrado: <strong>${formatBRL(fresh.creditBalance || 0)}</strong>
+      </p>
+      <div class="form-grid">
+        <div class="form-group">
+          <label for="credOp">Operação</label>
+          <select id="credOp">
+            <option value="add">+ Adicionar crédito / adiantamento</option>
+            <option value="sub">− Abater / devolver crédito</option>
+            <option value="set">= Definir valor exato</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="credVal">Valor (R$) *</label>
+          <input id="credVal" type="number" step="0.01" min="0" placeholder="50.00" autofocus />
+        </div>
+      </div>
+      <label class="checkbox-row">
+        <input id="chkCredFin" type="checkbox" />
+        <span>Registrar entrada no Financeiro (ao adicionar adiantamento)</span>
+      </label>
+      <div style="display:flex; gap:8px; margin-top:10px;">
+        <button id="btnCancelCred" class="btn btn-secondary" style="flex:1;">Cancelar</button>
+        <button id="btnSaveCred" class="btn btn-sage" style="flex:1;">Confirmar</button>
+      </div>
+    `);
+
+    document.getElementById('btnCancelCred').onclick = () => openClientDetailModal(fresh);
+    document.getElementById('btnSaveCred').onclick = async () => {
+      const op = document.getElementById('credOp').value;
+      const val = Number(document.getElementById('credVal').value);
+      const launchFin = document.getElementById('chkCredFin').checked;
+      if (isNaN(val) || val < 0) return showToast('Informe um valor válido.');
+
+      const current = Number(fresh.creditBalance) || 0;
+      if (op === 'add') fresh.creditBalance = Number((current + val).toFixed(2));
+      else if (op === 'sub') fresh.creditBalance = Math.max(0, Number((current - val).toFixed(2)));
+      else fresh.creditBalance = Number(val.toFixed(2));
+
+      await saveClient(fresh);
+
+      if (op === 'add' && launchFin && val > 0) {
+        await saveTransaction({
+          id: uid(),
+          type: 'venda',
+          date: todayISO(),
+          amount: val,
+          description: `Crédito / Adiantamento — ${fresh.name}`,
+          category: 'Adiantamento Cliente',
+          paymentMethod: 'Pix',
+          clientId: fresh.id,
+          createdAt: Date.now()
+        }, false);
+      }
+
+      if (state.currentView === 'clients') renderClientsView();
+      openClientDetailModal(fresh);
+      showToast('Saldo atualizado!');
+    };
+  }
+
+  // =========================================================================
+  // 13. RENDERIZAÇÃO: ESTOQUE / CATÁLOGO (PEPS + PROMOÇÃO + CATEGORIAS)
   // =========================================================================
   function renderStockView() {
     let totalStockValue = 0;
@@ -1262,12 +1873,21 @@
       </div>
       <div class="kpi-card">
         <div class="kpi-val sage">${formatBRL(totalStockValue)}</div>
-        <div class="kpi-lbl">Valor em estoque</div>
+        <div class="kpi-lbl">Valor pago estoque</div>
       </div>
     `;
 
-    document.getElementById('stockFilterChips').innerHTML = STOCK_FILTERS.map((f) => `
-      <button class="chip ${state.stockFilter === f.key ? 'active' : ''}" data-stock-filter="${f.key}">
+    const baseFilters = [
+      { key: 'all', label: 'Todos' },
+      { key: 'ok', label: 'Em estoque' },
+      { key: 'low', label: 'Estoque baixo' },
+      { key: 'out', label: 'Em falta' }
+    ];
+    const catFilters = getProductCategories().map((c) => ({ key: `cat:${c}`, label: c }));
+    const allFilters = [...baseFilters, ...catFilters];
+
+    document.getElementById('stockFilterChips').innerHTML = allFilters.map((f) => `
+      <button class="chip ${state.stockFilter === f.key ? 'active' : ''}" data-stock-filter="${escapeHtml(f.key)}">
         ${escapeHtml(f.label)}
       </button>
     `).join('');
@@ -1279,7 +1899,10 @@
         if (state.stockFilter === 'ok') return s.status === 'ok';
         if (state.stockFilter === 'low') return s.status === 'low';
         if (state.stockFilter === 'out') return s.status === 'out';
-        if (['Fio', 'Aviamento', 'Embalagem'].includes(state.stockFilter)) return item.category === state.stockFilter;
+        if (state.stockFilter.startsWith('cat:')) {
+          const catName = state.stockFilter.slice(4);
+          return item.category === catName;
+        }
         return true;
       })
       .filter((item) => {
@@ -1298,8 +1921,8 @@
       listEl.innerHTML = `
         <div class="empty-state card">
           <div style="font-size:2.3rem;">📦</div>
-          <h3>Nenhum produto no estoque</h3>
-          <p>Toque em <strong>+ Produto</strong> no topo para cadastrar fios, chaveiros, alças ou embalagens com foto, link e controle de lotes.</p>
+          <h3>Nenhum produto encontrado</h3>
+          <p>Toque em <strong>+ Produto</strong> no topo para cadastrar fios, metais, fechos, zíperes ou botões com foto, link e valor promocional.</p>
         </div>
       `;
       return;
@@ -1313,7 +1936,8 @@
         const isUp = s.priceChangePct > 0;
         deltaBadge = `<span class="status-pill ${isUp ? 'up' : 'down'}">${isUp ? '▲' : '▼'} ${isUp ? '+' : ''}${s.priceChangePct.toFixed(0)}%</span>`;
       }
-      const iconEmoji = item.category === 'Fio' ? '🧶' : (item.category === 'Embalagem' ? '🛍️' : '🧷');
+      const promoBadge = s.isLatestPromo ? '<span class="status-pill promo">🏷️ Promoção</span>' : '';
+      const iconEmoji = getCategoryEmoji(item.category);
 
       return `
         <div class="stock-card">
@@ -1326,10 +1950,14 @@
               <div class="item-sub">${escapeHtml(item.category)}${item.colorLot ? ` · ${escapeHtml(item.colorLot)}` : ''}</div>
               <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:5px;">
                 <span class="status-pill ${s.status}">${statusLabel}: ${formatQty(s.totalRemaining, item.unitType)}</span>
+                ${promoBadge}
                 ${deltaBadge}
               </div>
               <div class="project-stats">
-                <span>Último preço: <strong>${formatUnitCost(s.latestUnitPrice, item.unitType)}</strong></span>
+                ${s.isLatestPromo
+                  ? `<span>Pago: <strong>${formatUnitCost(s.latestUnitPrice, item.unitType)}</strong></span><span>Comum (Orç.): <strong style="color:var(--purple);">${formatUnitCost(s.latestRegularUnitPrice, item.unitType)}</strong></span>`
+                  : `<span>Último preço: <strong>${formatUnitCost(s.latestUnitPrice, item.unitType)}</strong></span>`
+                }
                 <span>Saldo: <strong>${formatBRL(s.stockValue)}</strong></span>
               </div>
             </div>
@@ -1346,7 +1974,7 @@
   }
 
   // =========================================================================
-  // 13. RENDERIZAÇÃO: FINANCEIRO & DASHBOARDS (SVG 100% OFFLINE)
+  // 14. RENDERIZAÇÃO: FINANCEIRO & DASHBOARDS (SVG 100% OFFLINE)
   // =========================================================================
   function getFinanceDateRange() {
     if (state.finPeriod === 'month') {
@@ -1439,7 +2067,6 @@
       .filter((t) => t.date >= range.start && t.date <= range.end)
       .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || (b.createdAt || 0) - (a.createdAt || 0));
 
-    // Fluxo de Caixa
     const vendas = inRange.filter((t) => t.type === 'venda').reduce((s, t) => s + (Number(t.amount) || 0), 0);
     const comprasEstoque = inRange.filter((t) => t.type === 'compra_estoque').reduce((s, t) => s + (Number(t.amount) || 0), 0);
     const despesas = inRange.filter((t) => t.type === 'despesa').reduce((s, t) => s + (Number(t.amount) || 0), 0);
@@ -1464,13 +2091,14 @@
       </div>
     `;
 
-    // Lucratividade Real (CMV proporcional às peças vendidas no período — sem distorção de estoque parado)
+    // Lucratividade Real (CMV baseado no custo real pago — já captura ganho extra de promoções!)
     const paidByProject = {};
     inRange.filter((t) => t.type === 'venda' && t.projectId).forEach((t) => {
       paidByProject[t.projectId] = (paidByProject[t.projectId] || 0) + (Number(t.amount) || 0);
     });
 
     let cmvMateriais = 0;
+    let promoGainPeriod = 0;
     let horasVendidas = 0;
     for (const [projId, paidPeriod] of Object.entries(paidByProject)) {
       const proj = state.projects.find((p) => p.id === projId);
@@ -1479,6 +2107,7 @@
       const denom = Math.max(calc.finalPrice, calc.depositPaid, paidPeriod, 1);
       const ratio = Math.min(1, paidPeriod / denom);
       cmvMateriais += calc.realMaterialsCost * ratio;
+      promoGainPeriod += calc.promoSavings * ratio;
       horasVendidas += calc.hours * ratio;
     }
 
@@ -1488,29 +2117,25 @@
     document.getElementById('finProfitKpis').innerHTML = `
       <div class="kpi-card">
         <div class="kpi-val">${formatBRL(cmvMateriais)}</div>
-        <div class="kpi-lbl">Custo Materiais (Vendas)</div>
+        <div class="kpi-lbl">Custo Real Materiais</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-val ${lucroLiquido >= 0 ? 'sage' : 'danger'}">${formatBRL(lucroLiquido)}</div>
         <div class="kpi-lbl">Lucro Líquido Real</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-val blue">${horasVendidas.toFixed(1)} h</div>
-        <div class="kpi-lbl">Horas nas Vendas</div>
+        <div class="kpi-val purple">${formatBRL(promoGainPeriod)}</div>
+        <div class="kpi-lbl">Ganho Extra Promoções</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-val blue">${valorHoraReal !== null ? `${formatBRL(valorHoraReal)}/h` : '—'}</div>
-        <div class="kpi-lbl">Ganho Real por Hora</div>
+        <div class="kpi-val blue">${valorHoraReal !== null ? `${formatBRL(valorHoraReal)}/h` : `${horasVendidas.toFixed(1)} h`}</div>
+        <div class="kpi-lbl">${valorHoraReal !== null ? `Ganho/Hora (${horasVendidas.toFixed(1)}h)` : 'Horas nas Vendas'}</div>
       </div>
     `;
 
-    // Gráfico Mensal SVG (12 meses do ano selecionado)
     renderMonthlySvgChart(range.chartYear);
-
-    // Gastos por Categoria
     renderCategoryBars(inRange);
 
-    // Extrato
     document.getElementById('finTypeChips').innerHTML = FIN_TX_FILTERS.map((f) => `
       <button class="chip ${state.finTxFilter === f.key ? 'active' : ''}" data-fin-txfilter="${f.key}">
         ${escapeHtml(f.label)}
@@ -1643,7 +2268,7 @@
   }
 
   // =========================================================================
-  // 14. RENDERIZAÇÃO: AJUSTES, MENSAGENS PADRÃO & BACKUP
+  // 15. RENDERIZAÇÃO: AJUSTES, CATEGORIAS, MENSAGENS PADRÃO & BACKUP
   // =========================================================================
   function renderSettingsView() {
     document.getElementById('setHourlyRate').value = state.settings.hourlyRate;
@@ -1653,6 +2278,7 @@
     document.getElementById('setPixKey').value = state.settings.pixKey || '';
     document.getElementById('setCareDefault').value = state.settings.careDefault || '';
 
+    renderCategoriesTags();
     renderTemplatesList();
 
     const persistEl = document.getElementById('storagePersistInfo');
@@ -1668,6 +2294,17 @@
     } else {
       lastEl.textContent = `Nenhum backup realizado ainda · Alterações pendentes: ${state.settings.changesSinceBackup || 0}`;
     }
+  }
+
+  function renderCategoriesTags() {
+    const cats = getProductCategories();
+    const el = document.getElementById('categoriesTagsList');
+    el.innerHTML = cats.map((cat) => `
+      <span class="cat-tag">
+        <span>${getCategoryEmoji(cat)} ${escapeHtml(cat)}</span>
+        <button type="button" data-del-cat="${escapeHtml(cat)}" title="Remover categoria">✕</button>
+      </span>
+    `).join('');
   }
 
   function renderTemplatesList() {
@@ -1696,9 +2333,15 @@
   }
 
   // =========================================================================
-  // 15. MODAIS E AÇÕES DE CRIAÇÃO / EDIÇÃO
+  // 16. MODAIS DE CRIAÇÃO & EDIÇÃO (PEÇA, ESTOQUE COM PROMOÇÃO, FINANCEIRO)
   // =========================================================================
-  function openNewProjectModal() {
+  function openNewProjectModal(preselectClientId = '') {
+    const renderClientOptions = (selectedId) => {
+      const sorted = [...state.clients].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+      return `<option value="">— Pronta entrega / Sem cliente —</option>` +
+        sorted.map((c) => `<option value="${escapeHtml(c.id)}" ${c.id === selectedId ? 'selected' : ''}>${escapeHtml(c.name)}${c.phone ? ` (${escapeHtml(c.phone)})` : ''}</option>`).join('');
+    };
+
     openModal(`
       <h3 style="margin:0 0 12px;">Nova Peça de Crochê</h3>
       <div class="form-group">
@@ -1720,8 +2363,11 @@
           <input id="newProjNeedle" type="text" placeholder="Ex: 5.5 mm" />
         </div>
         <div class="form-group full">
-          <label for="newProjClient">Cliente (opcional)</label>
-          <input id="newProjClient" type="text" placeholder="Nome da cliente ou Pronta entrega" />
+          <label for="newProjClientId">Cliente</label>
+          <div style="display:flex; gap:8px;">
+            <select id="newProjClientId" style="flex:1;">${renderClientOptions(preselectClientId)}</select>
+            <button id="btnNewClientFromProj" type="button" class="btn btn-secondary btn-sm">+ Novo</button>
+          </div>
         </div>
       </div>
       <div style="display:flex; gap:8px; margin-top:12px;">
@@ -1731,16 +2377,32 @@
     `);
 
     document.getElementById('btnCancelModal').onclick = closeModal;
+    document.getElementById('btnNewClientFromProj').onclick = () => {
+      const savedName = document.getElementById('newProjName').value;
+      const savedStatus = document.getElementById('newProjStatus').value;
+      const savedNeedle = document.getElementById('newProjNeedle').value;
+      openClientModal(null, (createdClient) => {
+        openNewProjectModal(createdClient.id);
+        document.getElementById('newProjName').value = savedName;
+        document.getElementById('newProjStatus').value = savedStatus;
+        document.getElementById('newProjNeedle').value = savedNeedle;
+      });
+    };
+
     document.getElementById('btnCreateProjectConfirm').onclick = async () => {
       const name = document.getElementById('newProjName').value.trim();
       if (!name) return showToast('Informe o nome da peça.');
+      const clientId = document.getElementById('newProjClientId').value;
+      const linked = getClientById(clientId);
+
       const newProject = {
         id: uid(),
         name,
         status: document.getElementById('newProjStatus').value,
         needleMm: document.getElementById('newProjNeedle').value.trim(),
-        clientName: document.getElementById('newProjClient').value.trim(),
-        clientPhone: '',
+        clientId: linked ? linked.id : '',
+        clientName: linked ? linked.name : '',
+        clientPhone: linked ? (linked.phone || '') : '',
         dueDate: '',
         difficulty: 'Intermediário',
         yarnType: '',
@@ -1775,20 +2437,22 @@
   function openStockItemModal(editItem = null) {
     const isEdit = Boolean(editItem);
     let tempPhoto = isEdit ? (editItem.photo || '') : '';
+    const cats = [...getProductCategories()];
+    if (isEdit && editItem.category && !cats.includes(editItem.category)) {
+      cats.push(editItem.category);
+    }
 
     openModal(`
       <h3 style="margin:0 0 12px;">${isEdit ? 'Editar Produto do Estoque' : 'Novo Produto no Estoque'}</h3>
       <div class="form-grid">
         <div class="form-group full">
           <label for="stkName">Nome do produto *</label>
-          <input id="stkName" type="text" value="${escapeHtml(isEdit ? editItem.name : '')}" placeholder="Ex: Fio de Malha Terracota / Chaveiro Mosquetão" />
+          <input id="stkName" type="text" value="${escapeHtml(isEdit ? editItem.name : '')}" placeholder="Ex: Fio de Malha Terracota / Fecho Mosquetão" />
         </div>
         <div class="form-group">
           <label for="stkCategory">Categoria</label>
           <select id="stkCategory">
-            <option value="Fio" ${isEdit && editItem.category === 'Fio' ? 'selected' : ''}>Fio / Novelo</option>
-            <option value="Aviamento" ${isEdit && editItem.category === 'Aviamento' ? 'selected' : ''}>Aviamento</option>
-            <option value="Embalagem" ${isEdit && editItem.category === 'Embalagem' ? 'selected' : ''}>Embalagem</option>
+            ${cats.map((c) => `<option value="${escapeHtml(c)}" ${isEdit && editItem.category === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
           </select>
         </div>
         <div class="form-group">
@@ -1800,7 +2464,7 @@
         </div>
         <div class="form-group">
           <label for="stkColorLot">Cor / Especificação</label>
-          <input id="stkColorLot" type="text" value="${escapeHtml(isEdit ? editItem.colorLot : '')}" placeholder="Ex: Terracota 4456" />
+          <input id="stkColorLot" type="text" value="${escapeHtml(isEdit ? editItem.colorLot : '')}" placeholder="Ex: Terracota / Dourado" />
         </div>
         <div class="form-group">
           <label for="stkMinStock">Alerta estoque baixo</label>
@@ -1827,14 +2491,19 @@
         <div style="border-top:1px solid var(--border); padding-top:12px; margin-top:4px;">
           <div class="item-title" style="margin-bottom:8px;">Compra Inicial (Lote #1)</div>
           <div class="form-grid">
-            <div class="form-group">
+            <div class="form-group full">
               <label for="stkInitQty">Qtd comprada (g ou un) *</label>
               <input id="stkInitQty" type="number" step="0.1" min="0" placeholder="Ex: 1000 ou 100" />
             </div>
             <div class="form-group">
-              <label for="stkInitPaid">Valor total pago (R$) *</label>
-              <input id="stkInitPaid" type="number" step="0.01" min="0" placeholder="Ex: 35.00" />
+              <label for="stkInitPaid">Valor pago (R$) *</label>
+              <input id="stkInitPaid" type="number" step="0.01" min="0" placeholder="Ex: 100.00" />
             </div>
+            <div class="form-group">
+              <label for="stkInitRegular">Valor comum / sem promo (opcional)</label>
+              <input id="stkInitRegular" type="number" step="0.01" min="0" placeholder="Ex: 145.00" />
+            </div>
+            <div class="form-group full" id="stkInitPromoHint" style="margin-top:-6px; margin-bottom:8px; font-size:0.79rem; color:var(--purple);"></div>
             <div class="form-group">
               <label for="stkInitDate">Data da compra</label>
               <input id="stkInitDate" type="date" value="${todayISO()}" />
@@ -1850,7 +2519,7 @@
           </div>
           <label class="checkbox-row">
             <input id="chkStkLaunchFin" type="checkbox" checked />
-            <span>Lançar esta compra automaticamente no Financeiro</span>
+            <span>Lançar o valor pago automaticamente no Financeiro</span>
           </label>
         </div>
       ` : ''}
@@ -1863,6 +2532,23 @@
     `);
 
     document.getElementById('btnCancelStk').onclick = closeModal;
+
+    if (!isEdit) {
+      const updatePromoHint = () => {
+        const paid = Number(document.getElementById('stkInitPaid').value);
+        const reg = Number(document.getElementById('stkInitRegular').value);
+        const hintEl = document.getElementById('stkInitPromoHint');
+        if (reg > paid && paid > 0) {
+          const save = reg - paid;
+          const pct = (save / reg) * 100;
+          hintEl.innerHTML = `🏷️ <strong>Promoção:</strong> economia de ${formatBRL(save)} (${pct.toFixed(0)}%). Orçamento usará ${formatBRL(reg)}; seu custo real e financeiro usarão ${formatBRL(paid)}.`;
+        } else {
+          hintEl.textContent = '';
+        }
+      };
+      document.getElementById('stkInitPaid').oninput = updatePromoHint;
+      document.getElementById('stkInitRegular').oninput = updatePromoHint;
+    }
 
     document.getElementById('stkPhotoFile').onchange = async (e) => {
       const file = e.target.files[0];
@@ -1918,6 +2604,8 @@
       } else {
         const initQty = Number(document.getElementById('stkInitQty').value);
         const initPaid = Number(document.getElementById('stkInitPaid').value);
+        const initRegInput = Number(document.getElementById('stkInitRegular').value);
+        const initRegular = initRegInput > 0 ? initRegInput : initPaid;
         const initDate = document.getElementById('stkInitDate').value || todayISO();
         const method = document.getElementById('stkInitMethod').value;
         const launchFin = document.getElementById('chkStkLaunchFin').checked;
@@ -1929,6 +2617,7 @@
         const lotId = uid();
         const itemId = uid();
         const unitPrice = initPaid / initQty;
+        const regularUnitPrice = initRegular / initQty;
 
         const newItem = {
           id: itemId,
@@ -1947,7 +2636,9 @@
               remainingQty: initQty,
               totalPaid: initPaid,
               unitPrice,
-              note: 'Compra inicial',
+              regularTotalPaid: initRegular,
+              regularUnitPrice,
+              note: initRegular > initPaid ? 'Compra inicial (Promoção)' : 'Compra inicial',
               createdAt: Date.now()
             }
           ],
@@ -1984,16 +2675,20 @@
     openModal(`
       <h3 style="margin:0 0 6px;">Repor Estoque — ${escapeHtml(item.name)}</h3>
       <p class="item-sub" style="margin:0 0 12px;">
-        Saldo atual: <strong>${formatQty(stats.totalRemaining, item.unitType)}</strong> · Último preço: <strong>${formatUnitCost(stats.latestUnitPrice, item.unitType)}</strong>
+        Saldo atual: <strong>${formatQty(stats.totalRemaining, item.unitType)}</strong> · Último valor comum: <strong>${formatUnitCost(stats.latestRegularUnitPrice, item.unitType)}</strong>
       </p>
       <div class="form-grid">
-        <div class="form-group">
+        <div class="form-group full">
           <label for="reQty">Qtd comprada (${item.unitType}) *</label>
           <input id="reQty" type="number" step="0.1" min="0.1" placeholder="${item.unitType === 'g' ? '1000' : '100'}" autofocus />
         </div>
         <div class="form-group">
-          <label for="rePaid">Valor total pago (R$) *</label>
-          <input id="rePaid" type="number" step="0.01" min="0" placeholder="42.00" />
+          <label for="rePaid">Valor pago (R$) *</label>
+          <input id="rePaid" type="number" step="0.01" min="0" placeholder="100.00" />
+        </div>
+        <div class="form-group">
+          <label for="reRegular">Valor comum / sem promo (opcional)</label>
+          <input id="reRegular" type="number" step="0.01" min="0" placeholder="145.00" />
         </div>
         <div class="form-group">
           <label for="reDate">Data da compra</label>
@@ -2009,13 +2704,13 @@
         </div>
         <div class="form-group full">
           <label for="reNote">Observação / Loja (opcional)</label>
-          <input id="reNote" type="text" placeholder="Ex: Armarinho Centro / Shopee" />
+          <input id="reNote" type="text" placeholder="Ex: Promoção Shopee / Cupom" />
         </div>
       </div>
       <div id="rePriceDiffHint" class="item-sub" style="margin-bottom:8px;"></div>
       <label class="checkbox-row">
         <input id="chkReFin" type="checkbox" checked />
-        <span>Lançar esta compra automaticamente no Financeiro</span>
+        <span>Lançar o valor pago automaticamente no Financeiro</span>
       </label>
       <div style="display:flex; gap:8px; margin-top:10px;">
         <button id="btnCancelRe" class="btn btn-secondary" style="flex:1;">Cancelar</button>
@@ -2026,12 +2721,17 @@
     const updateHint = () => {
       const q = Number(document.getElementById('reQty').value);
       const p = Number(document.getElementById('rePaid').value);
+      const regInput = Number(document.getElementById('reRegular').value);
+      const regTotal = regInput > 0 ? regInput : p;
       const hint = document.getElementById('rePriceDiffHint');
       if (q > 0 && p >= 0) {
-        const newUnit = p / q;
-        let msg = `Novo custo: <strong>${formatUnitCost(newUnit, item.unitType)}</strong>`;
-        if (stats.latestUnitPrice > 0) {
-          const pct = ((newUnit - stats.latestUnitPrice) / stats.latestUnitPrice) * 100;
+        const newRegUnit = regTotal / q;
+        let msg = `Custo orçamento: <strong>${formatUnitCost(newRegUnit, item.unitType)}</strong>`;
+        if (regTotal > p && p > 0) {
+          msg += ` · <span style="color:var(--purple);font-weight:700;">🏷️ Promoção: economia ${formatBRL(regTotal - p)}</span>`;
+        }
+        if (stats.latestRegularUnitPrice > 0) {
+          const pct = ((newRegUnit - stats.latestRegularUnitPrice) / stats.latestRegularUnitPrice) * 100;
           if (Math.abs(pct) >= 0.5) {
             msg += pct > 0
               ? ` · <span style="color:var(--danger);font-weight:700;">▲ Subiu ${pct.toFixed(1)}%</span>`
@@ -2046,18 +2746,21 @@
 
     document.getElementById('reQty').oninput = updateHint;
     document.getElementById('rePaid').oninput = updateHint;
+    document.getElementById('reRegular').oninput = updateHint;
     document.getElementById('btnCancelRe').onclick = closeModal;
 
     document.getElementById('btnSaveRe').onclick = async () => {
       const qty = Number(document.getElementById('reQty').value);
       const totalPaid = Number(document.getElementById('rePaid').value);
+      const regInput = Number(document.getElementById('reRegular').value);
+      const regularTotalPaid = regInput > 0 ? regInput : totalPaid;
       const date = document.getElementById('reDate').value || todayISO();
       const method = document.getElementById('reMethod').value;
-      const note = document.getElementById('reNote').value.trim() || 'Reposição';
+      const note = document.getElementById('reNote').value.trim() || (regularTotalPaid > totalPaid ? 'Reposição (Promoção)' : 'Reposição');
       const launchFin = document.getElementById('chkReFin').checked;
 
       if (!qty || qty <= 0 || isNaN(totalPaid) || totalPaid < 0) {
-        return showToast('Preencha quantidade e valor total pago.');
+        return showToast('Preencha quantidade e valor pago.');
       }
 
       const lotId = uid();
@@ -2069,6 +2772,8 @@
         remainingQty: qty,
         totalPaid,
         unitPrice: totalPaid / qty,
+        regularTotalPaid,
+        regularUnitPrice: regularTotalPaid / qty,
         note,
         createdAt: Date.now()
       });
@@ -2106,15 +2811,19 @@
       <div>
         ${stats.lotsDesc.length === 0 ? '<div class="item-sub">Nenhum lote cadastrado.</div>' : stats.lotsDesc.map((lot) => {
           const isEmpty = lot.remainingQty <= 0.0001;
+          const regU = getLotRegularUnitPrice(lot);
+          const regTotal = Number(lot.regularTotalPaid) > 0 ? Number(lot.regularTotalPaid) : Number(lot.totalPaid);
+          const isPromo = regTotal > Number(lot.totalPaid) + 0.04;
           return `
             <div class="item-row">
               <div class="item-info">
                 <div class="item-title">
-                  ${formatDateBR(lot.date)} · ${formatBRL(lot.totalPaid)}
+                  ${formatDateBR(lot.date)} · Pago ${formatBRL(lot.totalPaid)}
                   <span class="status-pill ${isEmpty ? 'out' : 'ok'}">${isEmpty ? 'Esgotado' : `Resta ${formatQty(lot.remainingQty, item.unitType)}`}</span>
+                  ${isPromo ? '<span class="status-pill promo">🏷️ Promo</span>' : ''}
                 </div>
                 <div class="item-sub">
-                  Comprou ${formatQty(lot.initialQty, item.unitType)} (${formatUnitCost(lot.unitPrice, item.unitType)}) · ${escapeHtml(lot.note || '')}
+                  Comprou ${formatQty(lot.initialQty, item.unitType)} (${formatUnitCost(lot.unitPrice, item.unitType)})${isPromo ? ` · Comum: ${formatBRL(regTotal)} (${formatUnitCost(regU, item.unitType)})` : ''} · ${escapeHtml(lot.note || '')}
                 </div>
               </div>
               <div class="item-right">
@@ -2155,7 +2864,10 @@
     const renderPickerList = (query = '') => {
       const q = query.trim().toLowerCase();
       const items = state.inventory.filter((i) =>
-        !q || (i.name || '').toLowerCase().includes(q) || (i.colorLot || '').toLowerCase().includes(q)
+        !q ||
+        (i.name || '').toLowerCase().includes(q) ||
+        (i.colorLot || '').toLowerCase().includes(q) ||
+        (i.category || '').toLowerCase().includes(q)
       );
 
       document.getElementById('pickerItemsList').innerHTML = items.length === 0
@@ -2167,13 +2879,14 @@
               <div class="item-row" style="cursor:pointer;" data-choose-stock="${escapeHtml(item.id)}">
                 <div style="display:flex; gap:10px; align-items:center; min-width:0; flex:1;">
                   <div class="project-thumb" style="width:44px;height:44px;font-size:1.1rem;">
-                    ${item.photo ? `<img src="${item.photo}" />` : '🧶'}
+                    ${item.photo ? `<img src="${item.photo}" />` : getCategoryEmoji(item.category)}
                   </div>
                   <div class="item-info">
                     <div class="item-title">${escapeHtml(item.name)}</div>
                     <div class="item-sub">
                       <span class="status-pill ${s.status}">${badgeText}</span>
-                      · ${formatUnitCost(s.latestUnitPrice, item.unitType)}
+                      ${s.isLatestPromo ? '<span class="status-pill promo">Promo</span>' : ''}
+                      · Orç.: ${formatUnitCost(s.latestRegularUnitPrice, item.unitType)}
                     </div>
                   </div>
                 </div>
@@ -2196,7 +2909,7 @@
     openModal(`
       <h3 style="margin:0 0 10px;">Puxar Material do Estoque</h3>
       <div class="form-group">
-        <input id="pickerSearch" type="search" placeholder="Filtrar produto ou cor..." />
+        <input id="pickerSearch" type="search" placeholder="Filtrar produto, categoria ou cor..." />
       </div>
       <div id="pickerItemsList" style="max-height:55vh; overflow-y:auto;"></div>
       <button id="btnClosePicker" class="btn btn-secondary btn-block" style="margin-top:12px;">Cancelar</button>
@@ -2274,6 +2987,7 @@
         category: 'Venda / Encomenda',
         paymentMethod,
         projectId: p.id,
+        clientId: p.clientId || '',
         createdAt: Date.now()
       });
 
@@ -2290,6 +3004,9 @@
   }
 
   function openManualFinanceModal() {
+    const baseExpenseCats = ['Frete / Entrega', 'Taxas / Cartão', 'Marketing / Anúncios', 'Venda Avulsa'];
+    const mergedCats = [...new Set([...baseExpenseCats, ...getProductCategories(), 'Outros'])];
+
     openModal(`
       <h3 style="margin:0 0 12px;">Novo Lançamento Financeiro</h3>
       <div class="form-grid">
@@ -2312,13 +3029,7 @@
         <div class="form-group">
           <label for="txCategory">Categoria</label>
           <select id="txCategory">
-            <option value="Frete / Entrega">Frete / Entrega</option>
-            <option value="Taxas / Cartão">Taxas / Cartão</option>
-            <option value="Embalagem">Embalagem</option>
-            <option value="Marketing">Marketing / Anúncios</option>
-            <option value="Fio">Fio / Material</option>
-            <option value="Venda Avulsa">Venda Avulsa</option>
-            <option value="Outros">Outros</option>
+            ${mergedCats.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}
           </select>
         </div>
         <div class="form-group">
@@ -2373,7 +3084,7 @@
 
   function openTemplateModal(editTpl = null) {
     const isEdit = Boolean(editTpl);
-    const vars = ['{cliente}', '{peca}', '{valor}', '{sinal}', '{saldo}', '{entrega}', '{material}', '{dimensoes}', '{pix}', '{cuidados}'];
+    const vars = ['{cliente}', '{peca}', '{valor}', '{sinal}', '{saldo}', '{entrega}', '{material}', '{dimensoes}', '{endereco}', '{pix}', '{cuidados}'];
 
     openModal(`
       <h3 style="margin:0 0 12px;">${isEdit ? 'Editar Modelo de Mensagem' : 'Novo Modelo de Mensagem'}</h3>
@@ -2441,7 +3152,7 @@
   }
 
   // =========================================================================
-  // 16. CRONÔMETRO & MATERIAIS DA PEÇA
+  // 17. CRONÔMETRO & MATERIAIS DA PEÇA
   // =========================================================================
   async function toggleTimer() {
     const p = getCurrentProject();
@@ -2583,8 +3294,9 @@
       qty,
       usedWeightGrams: item.unitType === 'g' ? qty : undefined,
       unitPrice: sim.latestUnitPrice,
-      totalCost: sim.realCost,
-      quoteCost: sim.realCost,
+      regularUnitPrice: sim.latestRegularUnitPrice,
+      totalCost: sim.realCost,        // Custo real pago (PEPS)
+      quoteCost: sim.regularCost,     // Valor comum (fora de promoção) para orçamento
       stockItemId: item.id,
       deductedFromStock: deduct && sim.allocations.length > 0,
       allocations: deduct ? sim.allocations : []
@@ -2654,18 +3366,19 @@
     await saveProject(p);
     renderMaterialsTab();
     renderPricingTab();
-    showToast('Orçamento atualizado pelo preço atual do estoque!');
+    showToast('Orçamento atualizado pelo valor atual do estoque!');
   }
 
   // =========================================================================
-  // 17. BACKUP (DOWNLOAD + WEB SHARE API WHATSAPP/DRIVE) & RESTAURAÇÃO
+  // 18. BACKUP (DOWNLOAD + WEB SHARE API) & RESTAURAÇÃO (v1/v2/v3)
   // =========================================================================
   function buildBackupBlob() {
     const payload = {
       app: 'AtelieCrochePWA',
-      version: 2,
+      version: 3,
       exportedAt: new Date().toISOString(),
       settings: state.settings,
+      clients: state.clients,
       inventory: state.inventory,
       transactions: state.transactions,
       projects: state.projects
@@ -2716,13 +3429,13 @@
     } catch (err) {
       if (err && err.name === 'AbortError') return;
     }
-    // Fallback automático para download no PC ou navegadores sem Web Share de arquivos
     await downloadBackup();
   }
 
   function convertV1YarnToInventory(y) {
     const w = Number(y.weightGrams) || 500;
     const p = Number(y.price) || 0;
+    const u = w > 0 ? p / w : 0;
     return {
       id: y.id || uid(),
       name: y.name || 'Fio importado',
@@ -2739,7 +3452,9 @@
           initialQty: w,
           remainingQty: w,
           totalPaid: p,
-          unitPrice: w > 0 ? p / w : 0,
+          unitPrice: u,
+          regularTotalPaid: p,
+          regularUnitPrice: u,
           note: 'Migrado da v1.0',
           createdAt: Date.now()
         }
@@ -2761,15 +3476,18 @@
         ? data.inventory
         : (Array.isArray(data.yarns) ? data.yarns.map(convertV1YarnToInventory) : []);
       const txList = Array.isArray(data.transactions) ? data.transactions : [];
+      const cliList = Array.isArray(data.clients) ? data.clients : [];
 
-      if (!confirm(`Restaurar ${data.projects.length} peça(s), ${invList.length} item(ns) no estoque e ${txList.length} lançamento(s)? Isso substituirá os dados atuais deste aparelho.`)) {
+      if (!confirm(`Restaurar ${data.projects.length} peça(s), ${cliList.length} cliente(s), ${invList.length} item(ns) no estoque e ${txList.length} lançamento(s)? Isso substituirá os dados atuais deste aparelho.`)) {
         return;
       }
 
       await dbClear('projects');
+      await dbClear('clients');
       await dbClear('inventory');
       await dbClear('transactions');
       for (const proj of data.projects) await dbPut('projects', proj);
+      for (const cli of cliList) await dbPut('clients', cli);
       for (const inv of invList) await dbPut('inventory', inv);
       for (const tx of txList) await dbPut('transactions', tx);
 
@@ -2778,6 +3496,9 @@
           ...DEFAULT_SETTINGS,
           ...data.settings,
           key: 'app_defaults',
+          productCategories: Array.isArray(data.settings.productCategories) && data.settings.productCategories.length > 0
+            ? data.settings.productCategories
+            : DEFAULT_CATEGORIES,
           messageTemplates: Array.isArray(data.settings.messageTemplates) && data.settings.messageTemplates.length > 0
             ? data.settings.messageTemplates
             : DEFAULT_TEMPLATES
@@ -2795,7 +3516,7 @@
   }
 
   // =========================================================================
-  // 18. EVENT LISTENERS
+  // 19. EVENT LISTENERS
   // =========================================================================
   function bindEvents() {
     // Navegação inferior
@@ -2803,10 +3524,11 @@
       btn.addEventListener('click', () => switchView(btn.dataset.nav));
     });
 
-    // Botão Voltar & Ação Principal do Topo
+    // Botão Voltar & Ação do Topo
     document.getElementById('btnBack').addEventListener('click', () => switchView('projects'));
     document.getElementById('btnTopAction').addEventListener('click', () => {
       if (state.currentView === 'projects') openNewProjectModal();
+      else if (state.currentView === 'clients') openClientModal();
       else if (state.currentView === 'stock') openStockItemModal();
       else if (state.currentView === 'finance') openManualFinanceModal();
     });
@@ -2911,7 +3633,6 @@
       showToast(restored ? 'Material removido e devolvido ao estoque!' : 'Material removido.');
     });
 
-    // Botão de atualizar orçamento pelo preço de reposição (presente em Materiais e Preço)
     ['matReajusteAlert', 'priceReajusteAlert'].forEach((id) => {
       document.getElementById(id).addEventListener('click', (e) => {
         if (e.target.closest('[data-apply-replacement]')) {
@@ -2920,7 +3641,39 @@
       });
     });
 
-    // Auto-salvamento de campos da Peça
+    // Vínculo de Cliente na Ficha da Peça
+    document.getElementById('specClientId').addEventListener('change', async (e) => {
+      const p = getCurrentProject();
+      if (!p) return;
+      const cid = e.target.value;
+      p.clientId = cid;
+      const linked = getClientById(cid);
+      if (linked) {
+        p.clientName = linked.name;
+        p.clientPhone = linked.phone || '';
+        document.getElementById('specClientName').value = p.clientName;
+        document.getElementById('specClientPhone').value = p.clientPhone;
+      }
+      await saveProject(p);
+      populateSpecClientSelect(p);
+      refreshQuotePreview();
+    });
+
+    document.getElementById('btnQuickAddClientSpec').addEventListener('click', () => {
+      const p = getCurrentProject();
+      if (!p) return;
+      openClientModal(null, async (saved) => {
+        p.clientId = saved.id;
+        p.clientName = saved.name;
+        p.clientPhone = saved.phone || '';
+        document.getElementById('specClientName').value = p.clientName;
+        document.getElementById('specClientPhone').value = p.clientPhone;
+        await saveProject(p);
+        populateSpecClientSelect(p);
+      });
+    });
+
+    // Auto-salvamento dos campos da Peça
     const fieldBindings = [
       ['inpHourlyRate', 'hourlyRate', Number],
       ['inpOverhead', 'overheadPercent', Number],
@@ -2977,7 +3730,7 @@
       showToast('Pagamento removido.');
     });
 
-    // Mensagens Padrão na aba Preço
+    // Mensagens Padrão
     document.getElementById('btnGoTemplates').addEventListener('click', () => switchView('settings'));
     document.querySelectorAll('#msgTypeTabs .subtab').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -3006,14 +3759,12 @@
 
     document.getElementById('btnSendWhats').addEventListener('click', () => {
       const p = getCurrentProject();
-      const text = encodeURIComponent(document.getElementById('quotePreview').value);
-      const cleanPhone = (p && p.clientPhone ? p.clientPhone : '').replace(/\D/g, '');
-      const phonePrefix = cleanPhone ? (cleanPhone.startsWith('55') ? cleanPhone : `55${cleanPhone}`) : '';
-      const url = phonePrefix ? `https://wa.me/${phonePrefix}?text=${text}` : `https://wa.me/?text=${text}`;
-      window.open(url, '_blank');
+      const linked = p ? getClientById(p.clientId) : null;
+      const phone = (p && p.clientPhone) || (linked && linked.phone) || '';
+      window.open(buildWhatsUrl(phone, document.getElementById('quotePreview').value), '_blank');
     });
 
-    // Receita & Fotos da Peça
+    // Receita & Fotos
     document.getElementById('btnOpenRecipeUrl').addEventListener('click', () => {
       const url = normalizeUrl(document.getElementById('recipeUrl').value);
       if (!url) return showToast('Cole um link primeiro.');
@@ -3097,7 +3848,6 @@
       copy.depositPaid = 0;
       copy.salePriceOverride = 0;
       copy.rowCounter = 0;
-      // Materiais copiados não dão baixa retroativa até nova produção, mas preservam link de alerta de reajuste
       copy.materials = (copy.materials || []).map((m) => ({ ...m, id: uid(), deductedFromStock: false, allocations: [] }));
       copy.createdAt = Date.now();
       copy.updatedAt = Date.now();
@@ -3116,7 +3866,37 @@
       showToast('Peça excluída.');
     });
 
-    // Estoque (Filtros & Ações dos Cards)
+    // Aba Clientes
+    document.getElementById('clientSearchInput').addEventListener('input', (e) => {
+      state.clientSearch = e.target.value;
+      renderClientsView();
+    });
+    document.getElementById('clientFilterChips').addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-client-filter]');
+      if (!chip) return;
+      state.clientFilter = chip.dataset.clientFilter;
+      renderClientsView();
+    });
+    document.getElementById('clientsList').addEventListener('click', (e) => {
+      const viewBtn = e.target.closest('[data-view-client]');
+      if (viewBtn) {
+        const cli = getClientById(viewBtn.dataset.viewClient);
+        if (cli) openClientDetailModal(cli);
+        return;
+      }
+      const editBtn = e.target.closest('[data-edit-client]');
+      if (editBtn) {
+        const cli = getClientById(editBtn.dataset.editClient);
+        if (cli) openClientModal(cli);
+        return;
+      }
+      const newProjBtn = e.target.closest('[data-newproj-client]');
+      if (newProjBtn) {
+        openNewProjectModal(newProjBtn.dataset.newprojClient);
+      }
+    });
+
+    // Aba Estoque
     document.getElementById('stockSearchInput').addEventListener('input', (e) => {
       state.stockSearch = e.target.value;
       renderStockView();
@@ -3164,7 +3944,7 @@
       }
     });
 
-    // Financeiro (Períodos & Extrato)
+    // Aba Financeiro
     document.getElementById('finPeriodChips').addEventListener('click', (e) => {
       const chip = e.target.closest('[data-fin-period]');
       if (!chip) return;
@@ -3195,7 +3975,7 @@
       showToast('Lançamento excluído.');
     });
 
-    // Ajustes, Modelos de Mensagem & Backup
+    // Ajustes, Categorias Personalizadas, Modelos & Backup
     document.getElementById('btnSaveSettings').addEventListener('click', async () => {
       state.settings = {
         ...state.settings,
@@ -3209,6 +3989,46 @@
       };
       await dbPut('settings', state.settings);
       showToast('Padrões salvos!');
+    });
+
+    const addNewCategory = async () => {
+      const inp = document.getElementById('inpNewCategory');
+      const name = inp.value.trim();
+      if (!name) return showToast('Digite o nome da categoria.');
+      const cats = [...getProductCategories()];
+      if (cats.some((c) => c.toLowerCase() === name.toLowerCase())) {
+        return showToast('Essa categoria já existe.');
+      }
+      cats.push(name);
+      state.settings.productCategories = cats;
+      await dbPut('settings', state.settings);
+      await markDataChanged();
+      inp.value = '';
+      renderCategoriesTags();
+      showToast(`Categoria "${name}" adicionada!`);
+    };
+
+    document.getElementById('btnAddCategory').addEventListener('click', addNewCategory);
+    document.getElementById('inpNewCategory').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addNewCategory();
+      }
+    });
+
+    document.getElementById('categoriesTagsList').addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-del-cat]');
+      if (!btn) return;
+      const cats = [...getProductCategories()];
+      if (cats.length <= 1) return showToast('Mantenha pelo menos 1 categoria.');
+      const target = btn.dataset.delCat;
+      if (!confirm(`Remover a categoria "${target}"? Os produtos já cadastrados continuam salvos.`)) return;
+      state.settings.productCategories = cats.filter((c) => c !== target);
+      if (state.stockFilter === `cat:${target}`) state.stockFilter = 'all';
+      await dbPut('settings', state.settings);
+      await markDataChanged();
+      renderCategoriesTags();
+      showToast('Categoria removida.');
     });
 
     document.getElementById('btnNewTemplate').addEventListener('click', () => openTemplateModal());
@@ -3240,7 +4060,6 @@
       if (file) importBackup(file);
     });
 
-    // Modal backdrop & Visibility
     document.getElementById('modalBackdrop').addEventListener('click', (e) => {
       if (e.target.id === 'modalBackdrop') closeModal();
     });
@@ -3250,14 +4069,14 @@
   }
 
   // =========================================================================
-  // 19. CARREGAMENTO, MIGRAÇÃO v1 -> v2 & INICIALIZAÇÃO
+  // 20. CARREGAMENTO, MIGRAÇÃO v1/v2 -> v3 & INICIALIZAÇÃO
   // =========================================================================
   async function loadAllData() {
     state.projects = await dbGetAll('projects');
+    state.clients = await dbGetAll('clients');
     state.inventory = await dbGetAll('inventory');
     state.transactions = await dbGetAll('transactions');
 
-    // Migra fios antigos da v1.0 (store 'yarns') para o novo 'inventory' se ainda existirem
     const oldYarns = await dbGetAll('yarns');
     if (oldYarns.length > 0 && state.inventory.length === 0) {
       for (const y of oldYarns) {
@@ -3274,11 +4093,14 @@
       ? {
           ...DEFAULT_SETTINGS,
           ...found,
+          productCategories: Array.isArray(found.productCategories) && found.productCategories.length > 0
+            ? found.productCategories
+            : [...DEFAULT_CATEGORIES],
           messageTemplates: Array.isArray(found.messageTemplates) && found.messageTemplates.length > 0
             ? found.messageTemplates
             : DEFAULT_TEMPLATES
         }
-      : { ...DEFAULT_SETTINGS };
+      : { ...DEFAULT_SETTINGS, productCategories: [...DEFAULT_CATEGORIES] };
   }
 
   async function init() {

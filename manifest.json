@@ -1,7 +1,7 @@
 {
-  "name": "Ateliê Crochê — Gestão, Estoque e Financeiro",
+  "name": "Ateliê Crochê — Gestão, Clientes, Estoque e Financeiro",
   "short_name": "Ateliê Crochê",
-  "description": "Cronômetro, ficha técnica, estoque por lotes (PEPS), receitas, mensagens padrão e controle financeiro 100% offline.",
+  "description": "Cronômetro, ficha técnica, clientes, estoque por lotes (PEPS) com preço promocional, mensagens padrão e controle financeiro 100% offline.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
