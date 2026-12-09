@@ -198,6 +198,15 @@
     'Entregue'
   ];
 
+  const STATUS_ABBR = {
+    'Em orçamento': 'ORÇ.',
+    'Aguardando material': 'AG. MAT.',
+    'Em produção': 'PROD.',
+    'Acabamento': 'ACAB.',
+    'Pronta entrega': 'PRONTA',
+    'Entregue': 'ENTR.'
+  };
+
   const CLIENT_FILTERS = [
     { key: 'all', label: 'Todos' },
     { key: 'owed', label: 'Deve (Em aberto)' },
@@ -913,14 +922,18 @@
     const btnTopAction = document.getElementById('btnTopAction');
     const topTitle = document.getElementById('topTitle');
 
+    const topStatusBadge = document.getElementById('topStatusBadge');
+
     if (view === 'detail') {
       const p = getCurrentProject();
       btnBack.classList.remove('hidden');
       btnTopAction.classList.add('hidden');
       topTitle.textContent = p ? p.name : 'Detalhes';
+      updateTopStatusBadge(p);
       renderDetail();
     } else {
       btnBack.classList.add('hidden');
+      if (topStatusBadge) topStatusBadge.classList.add('hidden');
       if (view === 'projects') {
         topTitle.textContent = 'Ateliê Crochê';
         btnTopAction.textContent = '+ Peça';
@@ -1130,11 +1143,63 @@
     }
   }
 
+  function updateTopStatusBadge(project) {
+    const badge = document.getElementById('topStatusBadge');
+    if (!badge) return;
+    if (!project || state.currentView !== 'detail') {
+      badge.classList.add('hidden');
+      return;
+    }
+    const st = project.status || 'Em produção';
+    const abbr = STATUS_ABBR[st] || st.slice(0, 5).toUpperCase();
+    badge.textContent = abbr;
+    badge.className = `top-status-badge ${slugStatus(st)}`;
+    badge.title = `Status: ${st} (toque para alterar)`;
+  }
+
+  function openQuickStatusModal() {
+    const p = getCurrentProject();
+    if (!p) return;
+    const statuses = STATUS_LIST.filter((s) => s !== 'Todos');
+    openModal(`
+      <h3 style="margin:0 0 6px;">Alterar Status da Peça</h3>
+      <p class="item-sub" style="margin:0 0 12px;">
+        <strong>${escapeHtml(p.name)}</strong><br />
+        Mover para <strong>Em orçamento</strong> devolve automaticamente os materiais baixados ao estoque. Ao sair de <strong>Orçamento</strong>, você escolhe se quer dar baixa em tudo ou manter para baixar aos poucos.
+      </p>
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        ${statuses.map((st) => {
+          const isCur = p.status === st;
+          const abbr = STATUS_ABBR[st] || st;
+          return `
+            <button type="button" class="btn ${isCur ? 'btn-primary' : 'btn-secondary'}" style="justify-content:space-between;" data-quick-status="${escapeHtml(st)}">
+              <span>${escapeHtml(st)}${isCur ? ' ✓' : ''}</span>
+              <span class="top-status-badge ${slugStatus(st)}" style="pointer-events:none;">${escapeHtml(abbr)}</span>
+            </button>
+          `;
+        }).join('')}
+      </div>
+      <button id="btnCloseQuickStatus" class="btn btn-secondary btn-block" style="margin-top:12px;">Cancelar</button>
+    `);
+
+    document.getElementById('btnCloseQuickStatus').onclick = closeModal;
+    document.querySelectorAll('[data-quick-status]').forEach((btn) => {
+      btn.onclick = async () => {
+        const chosen = btn.dataset.quickStatus;
+        closeModal();
+        if (chosen !== p.status) {
+          await handleProjectStatusChange(p, chosen);
+        }
+      };
+    });
+  }
+
   function renderDetail() {
     const p = getCurrentProject();
     if (!p) return switchView('projects');
 
     document.getElementById('topTitle').textContent = p.name;
+    updateTopStatusBadge(p);
     state.selectedStockItemId = null;
     populateManualMatCategorySelect();
     switchDetailTab(state.currentDetailTab);
@@ -1278,10 +1343,47 @@
     return (project.materials || []).filter((m) => m.stockItemId && !m.deductedFromStock);
   }
 
+  function getDeductedStockMaterials(project) {
+    return (project.materials || []).filter((m) => m.stockItemId && m.deductedFromStock);
+  }
+
   function renderPendingDeductBanner(project) {
     const el = document.getElementById('pendingDeductBanner');
     if (!el) return;
     const pending = getPendingStockMaterials(project);
+    const deducted = getDeductedStockMaterials(project);
+
+    if (project.status === 'Em orçamento') {
+      if (deducted.length > 0) {
+        el.innerHTML = `
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            <div>
+              <strong>↩ Peça em Orçamento com ${deducted.length} ${deducted.length === 1 ? 'material baixado' : 'materiais baixados'}</strong><br />
+              Toque abaixo para devolver tudo ao estoque e deixar sem baixa.
+            </div>
+            <div>
+              <button class="btn btn-amber btn-xs" data-revert-all-deducted="1">↩ Estornar materiais para o estoque (${deducted.length})</button>
+            </div>
+          </div>
+        `;
+        el.classList.remove('hidden');
+        return;
+      }
+      if (pending.length > 0) {
+        el.innerHTML = `
+          <div>
+            <strong>📋 Peça em Orçamento (${pending.length} ${pending.length === 1 ? 'material' : 'materiais'} sem baixa)</strong><br />
+            Ao mudar para outro status, o app perguntará se você quer dar baixa em tudo automaticamente ou manter para ir baixando aos poucos.
+          </div>
+        `;
+        el.classList.remove('hidden');
+        return;
+      }
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+
     if (pending.length === 0) {
       el.classList.add('hidden');
       el.innerHTML = '';
@@ -1291,13 +1393,11 @@
     el.innerHTML = `
       <div style="display:flex; flex-direction:column; gap:8px;">
         <div>
-          <strong>📦 ${pending.length} ${pending.length === 1 ? 'material do estoque ainda sem baixa' : 'materiais do estoque ainda sem baixa'}</strong><br />
-          ${project.status === 'Em orçamento'
-            ? 'Quando a cliente aprovar o pedido, você pode descontar todos do estoque com 1 toque.'
-            : 'Estes itens foram vinculados sem desconto. Toque abaixo para dar baixa no lote mais antigo (PEPS).'}
+          <strong>📦 ${pending.length} ${pending.length === 1 ? 'material do estoque sem baixa' : 'materiais do estoque sem baixa'}</strong><br />
+          Você pode dar baixa em tudo agora ou baixar item por item conforme for comprando (botão <em>⬇ Baixar</em> em cada material).
         </div>
         <div>
-          <button class="btn btn-sage btn-xs" data-deduct-all-pending="1">⬇ Dar baixa nos materiais pendentes (${pending.length})</button>
+          <button class="btn btn-sage btn-xs" data-deduct-all-pending="1">⬇ Dar baixa em tudo (${pending.length})</button>
         </div>
       </div>
     `;
@@ -3317,12 +3417,13 @@
       }
 
       p.depositPaid = getProjectPaidTotal(p);
-      if (markDel && getProjectPaidTotal(p) >= calculatePricing(p).finalPrice - 0.05) {
-        p.status = 'Entregue';
-        document.getElementById('specStatus').value = p.status;
-      }
-      await saveProject(p, true);
+      const shouldMarkDelivered = markDel && getProjectPaidTotal(p) >= calculatePricing(p).finalPrice - 0.05 && p.status !== 'Entregue';
       closeModal();
+      if (shouldMarkDelivered) {
+        await handleProjectStatusChange(p, 'Entregue', { silentIfNoStockChange: true });
+      } else {
+        await saveProject(p, true);
+      }
       renderPricingTab();
       if (creditToUse > 0 && cashAmount > 0) {
         showToast(`Abatido ${formatBRL(creditToUse)} do crédito + ${formatBRL(cashAmount)} registrados!`);
@@ -3504,20 +3605,15 @@
         await saveProject(other, false);
       }
       p.activeSessionStart = Date.now();
-      const wasBudget = p.status === 'Em orçamento' || p.status === 'Aguardando material';
-      if (wasBudget) {
-        p.status = 'Em produção';
-        document.getElementById('specStatus').value = p.status;
+      const autoPromote = p.status === 'Em orçamento' || p.status === 'Aguardando material';
+      if (autoPromote) {
+        await handleProjectStatusChange(p, 'Em produção', { silentIfNoStockChange: true });
+      } else {
+        await saveProject(p, false);
       }
-      await saveProject(p, false);
       updateTimerDisplay();
-      showToast('Cronômetro iniciado!');
-
-      const pending = getPendingStockMaterials(p);
-      if (wasBudget && pending.length > 0) {
-        if (confirm(`Esta peça passou para "Em produção" e tem ${pending.length} material(is) do estoque sem baixa. Deseja dar baixa automática no estoque agora (PEPS)?`)) {
-          await deductAllPendingMaterials(p);
-        }
+      if (!autoPromote || getPendingStockMaterials(p).length === 0) {
+        showToast('Cronômetro iniciado!');
       }
     } else {
       const startTs = p.activeSessionStart;
@@ -3691,9 +3787,9 @@
     return { ok: true, shortfallQty: sim.shortfallQty };
   }
 
-  async function deductAllPendingMaterials(project) {
+  async function deductAllPendingMaterials(project, silentToast = false) {
     const pending = getPendingStockMaterials(project);
-    if (pending.length === 0) return;
+    if (pending.length === 0) return { done: 0, skippedEmpty: 0 };
 
     let done = 0;
     let skippedEmpty = 0;
@@ -3705,16 +3801,133 @@
 
     if (done > 0) {
       await saveProject(project);
+      if (state.currentView === 'detail' && state.currentProjectId === project.id) {
+        renderMaterialsTab();
+        renderPricingTab();
+      }
+    }
+
+    if (!silentToast) {
+      if (done > 0 && skippedEmpty > 0) {
+        showToast(`Baixa feita em ${done} item(ns). ${skippedEmpty} estava(m) sem saldo.`);
+      } else if (done > 0) {
+        showToast(`Baixa realizada em ${done} ${done === 1 ? 'material' : 'materiais'}!`);
+      } else {
+        showToast('Nenhum item pôde ser baixado (estoque em falta).');
+      }
+    }
+    return { done, skippedEmpty };
+  }
+
+  async function revertAllDeductedMaterials(project, silentToast = false) {
+    const deducted = getDeductedStockMaterials(project);
+    if (deducted.length === 0) return { reverted: 0 };
+
+    let reverted = 0;
+    for (const mat of deducted) {
+      await restoreStockFromMaterial(mat);
+      mat.deductedFromStock = false;
+      mat.allocations = [];
+      reverted++;
+    }
+
+    if (reverted > 0) {
+      await saveProject(project);
+      if (state.currentView === 'detail' && state.currentProjectId === project.id) {
+        renderMaterialsTab();
+        renderPricingTab();
+      }
+    }
+
+    if (!silentToast && reverted > 0) {
+      showToast(`${reverted} ${reverted === 1 ? 'material devolvido' : 'materiais devolvidos'} ao estoque (sem baixa)!`);
+    }
+    return { reverted };
+  }
+
+  function openDeductPromptModal(project, newStatus) {
+    const pending = getPendingStockMaterials(project);
+    if (pending.length === 0) return;
+
+    const previewItems = pending.slice(0, 5).map((m) => {
+      const qtyVal = m.mode === 'weight' ? (m.usedWeightGrams ?? m.qty) : m.qty;
+      const unitStr = m.mode === 'weight' ? `${qtyVal}g` : `${qtyVal} un`;
+      return `<li><strong>${escapeHtml(m.name)}</strong> (${escapeHtml(unitStr)})</li>`;
+    }).join('');
+    const moreTxt = pending.length > 5 ? `<li style="color:var(--text-muted);">... e mais ${pending.length - 5} item(ns)</li>` : '';
+
+    openModal(`
+      <h3 style="margin:0 0 8px;">Dar baixa nos materiais do estoque?</h3>
+      <p class="item-sub" style="margin:0 0 10px;">
+        A peça <strong>${escapeHtml(project.name)}</strong> mudou para <strong>${escapeHtml(newStatus)}</strong> e possui <strong>${pending.length} ${pending.length === 1 ? 'material' : 'materiais'}</strong> do estoque ainda sem baixa:
+      </p>
+      <ul style="margin:0 0 12px; padding-left:18px; font-size:0.84rem; color:var(--text);">
+        ${previewItems}
+        ${moreTxt}
+      </ul>
+      <p class="item-sub" style="margin:0 0 14px;">
+        Deseja dar baixa em tudo automaticamente agora (PEPS) ou manter como está para ir baixando gradualmente na aba <strong>Materiais</strong>?
+      </p>
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        <button id="btnPromptDeductAll" class="btn btn-sage btn-block">⬇ Dar baixa em tudo automaticamente (${pending.length})</button>
+        <button id="btnPromptKeepPending" class="btn btn-secondary btn-block">Manter como está (baixar manualmente depois)</button>
+      </div>
+    `);
+
+    document.getElementById('btnPromptKeepPending').onclick = () => {
+      closeModal();
+      showToast(`Status: ${newStatus} — materiais mantidos sem baixa.`);
+    };
+
+    document.getElementById('btnPromptDeductAll').onclick = async () => {
+      closeModal();
+      await deductAllPendingMaterials(project);
+    };
+  }
+
+  async function handleProjectStatusChange(project, newStatus, options = {}) {
+    if (!project) return;
+    const { silentIfNoStockChange = false } = options;
+    const prevStatus = project.status;
+
+    project.status = newStatus;
+    const specSel = document.getElementById('specStatus');
+    if (specSel && state.currentProjectId === project.id) {
+      specSel.value = newStatus;
+    }
+    updateTopStatusBadge(project);
+
+    if (newStatus === 'Em orçamento') {
+      // Automático apenas ao mover para Em orçamento: devolve todos os materiais baixados ao estoque
+      const { reverted } = await revertAllDeductedMaterials(project, true);
+      await saveProject(project, reverted === 0);
+
+      if (state.currentView === 'detail' && state.currentProjectId === project.id) {
+        renderMaterialsTab();
+        renderPricingTab();
+      }
+
+      if (reverted > 0) {
+        showToast(`Status: Em orçamento — ${reverted} ${reverted === 1 ? 'material devolvido' : 'materiais devolvidos'} ao estoque!`);
+      } else if (!silentIfNoStockChange) {
+        showToast('Status alterado para Em orçamento.');
+      }
+      return;
+    }
+
+    // Qualquer outro status: salva o status sem baixar automaticamente; pergunta em pop-up se veio de Em orçamento com pendências
+    await saveProject(project);
+
+    if (state.currentView === 'detail' && state.currentProjectId === project.id) {
       renderMaterialsTab();
       renderPricingTab();
     }
 
-    if (done > 0 && skippedEmpty > 0) {
-      showToast(`Baixa feita em ${done} item(ns). ${skippedEmpty} estava(m) sem saldo.`);
-    } else if (done > 0) {
-      showToast(`Baixa realizada em ${done} ${done === 1 ? 'material' : 'materiais'}!`);
-    } else {
-      showToast('Nenhum item pôde ser baixado (estoque em falta).');
+    const pending = getPendingStockMaterials(project);
+    if (prevStatus === 'Em orçamento' && pending.length > 0) {
+      openDeductPromptModal(project, newStatus);
+    } else if (!silentIfNoStockChange) {
+      showToast(`Status alterado para ${newStatus}.`);
     }
   }
 
@@ -4282,6 +4495,7 @@
 
     // Botão Voltar & Ação do Topo
     document.getElementById('btnBack').addEventListener('click', () => switchView('projects'));
+    document.getElementById('topStatusBadge').addEventListener('click', openQuickStatusModal);
     document.getElementById('btnTopAction').addEventListener('click', () => {
       if (state.currentView === 'projects') openNewProjectModal();
       else if (state.currentView === 'clients') openClientModal();
@@ -4382,9 +4596,13 @@
     document.getElementById('btnAddManualMaterial').addEventListener('click', addManualMaterialToProject);
 
     document.getElementById('pendingDeductBanner').addEventListener('click', async (e) => {
-      if (!e.target.closest('[data-deduct-all-pending]')) return;
       const p = getCurrentProject();
-      if (p) await deductAllPendingMaterials(p);
+      if (!p) return;
+      if (e.target.closest('[data-deduct-all-pending]')) {
+        await deductAllPendingMaterials(p);
+      } else if (e.target.closest('[data-revert-all-deducted]')) {
+        await revertAllDeductedMaterials(p);
+      }
     });
 
     document.getElementById('materialsList').addEventListener('click', async (e) => {
@@ -4563,22 +4781,15 @@
         const p = getCurrentProject();
         if (!p) return;
         const prevVal = p[prop];
+        if (prop === 'status') {
+          await handleProjectStatusChange(p, el.value);
+          return;
+        }
         p[prop] = caster === Number ? (Number(el.value) || 0) : el.value;
         if (prop === 'name') {
           document.getElementById('topTitle').textContent = p.name || 'Sem nome';
         }
         await saveProject(p, false);
-
-        if (prop === 'status') {
-          const movedToProd = (prevVal === 'Em orçamento' || prevVal === 'Aguardando material') &&
-            (p.status === 'Em produção' || p.status === 'Acabamento');
-          const pending = getPendingStockMaterials(p);
-          if (movedToProd && pending.length > 0) {
-            if (confirm(`Orçamento aprovado! Esta peça tem ${pending.length} material(is) do estoque ainda sem baixa. Deseja descontar do estoque agora (PEPS)?`)) {
-              await deductAllPendingMaterials(p);
-            }
-          }
-        }
 
         if (['hourlyRate', 'overheadPercent', 'profitMargin'].includes(prop)) {
           syncPricingDiscountInputs(p);

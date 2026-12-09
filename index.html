@@ -77,18 +77,72 @@
     .topbar-left {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       min-width: 0;
+      flex: 1;
     }
 
     .topbar h1 {
       margin: 0;
-      font-size: 1.12rem;
+      font-size: 1.1rem;
       font-weight: 700;
       letter-spacing: -0.02em;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      min-width: 0;
+    }
+
+    .top-status-badge {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: inherit;
+      font-size: 0.7rem;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1.5px solid var(--border);
+      background: var(--surface-soft);
+      color: var(--text-muted);
+      cursor: pointer;
+      white-space: nowrap;
+      line-height: 1.25;
+      transition: transform 0.08s ease;
+    }
+    .top-status-badge:active { transform: scale(0.95); }
+    .top-status-badge.em-orcamento {
+      background: #FBF3E4;
+      color: #9A6012;
+      border-color: #D99B38;
+    }
+    .top-status-badge.aguardando-material {
+      background: #FCEEE6;
+      color: #A94D1E;
+      border-color: #DF7A44;
+    }
+    .top-status-badge.em-producao {
+      background: #F9ECE7;
+      color: #9E4A33;
+      border-color: #C26D53;
+    }
+    .top-status-badge.acabamento {
+      background: #F2ECF8;
+      color: #5D417A;
+      border-color: #8B6DAE;
+    }
+    .top-status-badge.pronta-entrega {
+      background: #EAF2F8;
+      color: #2B5B7D;
+      border-color: #4B86B0;
+    }
+    .top-status-badge.entregue {
+      background: #EBF3EE;
+      color: #345743;
+      border-color: #4F735F;
     }
 
     .badge-running {
@@ -264,10 +318,11 @@
       color: var(--text-muted);
     }
     .status-pill.em-producao { background: var(--primary-soft); color: var(--primary-dark); }
-    .status-pill.pronta-entrega,
+    .status-pill.acabamento { background: var(--purple-soft); color: var(--purple); }
+    .status-pill.pronta-entrega { background: var(--blue-soft); color: var(--blue); }
     .status-pill.entregue,
     .status-pill.ok { background: var(--sage-soft); color: var(--sage); }
-    .status-pill.aguardando-material,
+    .status-pill.aguardando-material { background: #FCEEE6; color: #A94D1E; }
     .status-pill.em-orcamento,
     .status-pill.low { background: var(--amber-soft); color: var(--amber); }
     .status-pill.out,
@@ -839,6 +894,7 @@
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
       </button>
       <h1 id="topTitle">Ateliê Crochê</h1>
+      <button id="topStatusBadge" type="button" class="top-status-badge hidden" title="Toque para alterar o status da peça"></button>
     </div>
     <div style="display:flex; align-items:center; gap:7px;">
       <button id="runningIndicator" class="badge-running hidden" title="Ir para peça em andamento">
@@ -1458,6 +1514,6 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./app.js?v=3.2"></script>
+  <script src="./app.js?v=3.4"></script>
 </body>
 </html>
