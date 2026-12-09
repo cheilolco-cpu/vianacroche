@@ -408,7 +408,15 @@
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 10px;
     }
-    .form-group { margin-bottom: 11px; }
+    @media (max-width: 440px) {
+      .form-grid.stack-xs {
+        grid-template-columns: 1fr;
+      }
+    }
+    .form-group {
+      margin-bottom: 11px;
+      min-width: 0;
+    }
     .form-group.full { grid-column: 1 / -1; }
     label {
       display: block;
@@ -419,6 +427,8 @@
     }
     input, select, textarea {
       width: 100%;
+      max-width: 100%;
+      min-width: 0;
       font-family: inherit;
       font-size: 16px;
       color: var(--text);
@@ -427,6 +437,13 @@
       border-radius: var(--radius-sm);
       padding: 9px 11px;
       outline: none;
+    }
+    input[type="date"],
+    input[type="month"] {
+      -webkit-appearance: none;
+      appearance: none;
+      display: block;
+      min-height: 41px;
     }
     input:focus, select:focus, textarea:focus {
       border-color: var(--primary);
@@ -905,6 +922,7 @@
       <!-- TAB: Materiais (Integrado ao Estoque PEPS + Promoção + Avulso) -->
       <div id="tab-materials" class="hidden">
         <div id="matReajusteAlert" class="alert-box hidden"></div>
+        <div id="pendingDeductBanner" class="alert-box hidden"></div>
 
         <div class="card">
           <div class="card-title">
@@ -931,6 +949,7 @@
               <input id="chkDeductStock" type="checkbox" checked />
               <span>Dar baixa automática no estoque (lote mais antigo — PEPS)</span>
             </label>
+            <div id="selStockBudgetNote" class="item-sub hidden" style="color:var(--amber); margin-top:-6px; margin-bottom:8px;"></div>
             <div id="selStockPreviewCost" class="item-sub" style="margin-bottom:8px;"></div>
             <button id="btnConfirmStockMat" class="btn btn-sage btn-block">+ Vincular Material do Estoque</button>
           </div>
@@ -982,6 +1001,31 @@
               </div>
             </div>
 
+            <div class="form-grid stack-xs" id="manualFinRow">
+              <div class="form-group">
+                <label for="matBuyDate">Data da compra</label>
+                <input id="matBuyDate" type="date" />
+              </div>
+              <div class="form-group">
+                <label for="matPayMethod">Pagamento</label>
+                <select id="matPayMethod">
+                  <option value="Pix">Pix</option>
+                  <option value="Cartão">Cartão</option>
+                  <option value="Dinheiro">Dinheiro</option>
+                </select>
+              </div>
+            </div>
+
+            <label class="checkbox-row" style="margin-top:0;">
+              <input id="chkManualLaunchFin" type="checkbox" checked />
+              <span>Lançar esta compra automaticamente no Financeiro</span>
+            </label>
+            <label class="checkbox-row" style="margin-top:0;">
+              <input id="chkManualSaveStock" type="checkbox" />
+              <span>Também levar este material para o meu Estoque</span>
+            </label>
+            <div id="manualFinHint" class="item-sub" style="margin-bottom:10px;"></div>
+
             <button id="btnAddManualMaterial" class="btn btn-primary btn-block">+ Adicionar Item Avulso</button>
           </div>
         </div>
@@ -1003,6 +1047,7 @@
           <div class="price-hero-label" id="priceHeroLabel">Preço de Venda Sugerido</div>
           <div class="price-hero-value" id="priceSuggested">R$ 0,00</div>
           <div class="price-breakdown" id="priceBreakdown"></div>
+          <div class="promo-highlight hidden" id="priceDiscountHighlight"></div>
           <div class="promo-highlight hidden" id="pricePromoHighlight"></div>
         </div>
 
@@ -1022,8 +1067,16 @@
               <input id="inpProfitMargin" type="number" step="1" min="0" />
             </div>
             <div class="form-group">
-              <label for="inpSalePriceOverride">Valor final fechado (opcional)</label>
-              <input id="inpSalePriceOverride" type="number" step="0.5" min="0" placeholder="Usa o sugerido" />
+              <label for="inpDiscountPercent">Desconto sobre sugerido (%)</label>
+              <input id="inpDiscountPercent" type="number" step="0.5" min="0" max="100" placeholder="0%" />
+            </div>
+            <div class="form-group full">
+              <label for="inpSalePriceOverride">Valor final fechado (R$ — atualiza o desconto automaticamente)</label>
+              <div style="display:flex; gap:8px;">
+                <input id="inpSalePriceOverride" type="number" step="0.5" min="0" placeholder="Deixe vazio para usar o sugerido" style="flex:1;" />
+                <button id="btnResetPriceOverride" type="button" class="btn btn-secondary btn-sm hidden" title="Voltar ao preço sugerido">Limpar</button>
+              </div>
+              <div id="discountFeedbackRow" class="item-sub" style="margin-top:5px;"></div>
             </div>
           </div>
 
@@ -1405,6 +1458,6 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./app.js?v=3.0"></script>
+  <script src="./app.js?v=3.2"></script>
 </body>
 </html>

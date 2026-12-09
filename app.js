@@ -216,6 +216,7 @@
   const FIN_TX_FILTERS = [
     { key: 'all', label: 'Todos' },
     { key: 'venda', label: 'Vendas' },
+    { key: 'credito_usado', label: 'Créditos Abatidos' },
     { key: 'compra_estoque', label: 'Compras Estoque' },
     { key: 'despesa', label: 'Despesas' }
   ];
@@ -653,8 +654,8 @@
 
   function getProjectPayments(projectId) {
     return state.transactions
-      .filter((t) => t.type === 'venda' && t.projectId === projectId)
-      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+      .filter((t) => (t.type === 'venda' || t.type === 'credito_usado') && t.projectId === projectId)
+      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || (b.createdAt || 0) - (a.createdAt || 0));
   }
 
   function getProjectPaidTotal(project) {
@@ -686,8 +687,22 @@
     const profitValue = totalCost * (profitPct / 100);
     const suggestedPrice = totalCost + profitValue;
 
-    const override = Number(project.salePriceOverride);
-    const finalPrice = override > 0 ? override : suggestedPrice;
+    const override = Number(project.salePriceOverride) || 0;
+    const rawDiscountPct = Math.min(100, Math.max(0, Number(project.discountPercent) || 0));
+    const discountMode = project.discountMode || (override > 0 ? 'fixed' : (rawDiscountPct > 0 ? 'percent' : ''));
+
+    let finalPrice = suggestedPrice;
+    let hasOverride = false;
+    if (discountMode === 'percent' && rawDiscountPct > 0) {
+      finalPrice = Number((suggestedPrice * (1 - rawDiscountPct / 100)).toFixed(2));
+      hasOverride = true;
+    } else if (override > 0) {
+      finalPrice = override;
+      hasOverride = true;
+    }
+
+    const discountAmount = suggestedPrice - finalPrice; // > 0 desconto, < 0 acréscimo
+    const effectiveDiscountPct = suggestedPrice > 0.001 ? ((suggestedPrice - finalPrice) / suggestedPrice) * 100 : 0;
 
     // Lucro real total = o que sobra após descontar custo real pago dos materiais, mão de obra e custos fixos
     const realProfitTotal = finalPrice - realMaterialsCost - laborCost - overheadCost;
@@ -709,7 +724,10 @@
       realProfitTotal,
       suggestedPrice,
       finalPrice,
-      hasOverride: override > 0,
+      hasOverride,
+      discountMode,
+      discountAmount,
+      effectiveDiscountPct,
       depositPaid,
       balanceDue
     };
@@ -829,6 +847,7 @@
       cliente: (project.clientName || (linkedClient ? linkedClient.name : '') || 'cliente').trim(),
       peca: (project.name || 'Peça de Crochê').trim(),
       valor: formatBRL(c.finalPrice),
+      desconto: c.discountAmount > 0.01 ? `${c.effectiveDiscountPct.toFixed(1).replace('.', ',')}% (${formatBRL(c.discountAmount)})` : '',
       sinal: c.depositPaid > 0 ? formatBRL(c.depositPaid) : '',
       saldo: formatBRL(c.balanceDue),
       entrega: project.dueDate ? formatDateBR(project.dueDate) : '',
@@ -845,7 +864,7 @@
     for (let i = 0; i < lines.length; i++) {
       let line = lines[i];
 
-      const optionalKeys = ['sinal', 'entrega', 'material', 'dimensoes', 'endereco', 'pix', 'cuidados'];
+      const optionalKeys = ['desconto', 'sinal', 'entrega', 'material', 'dimensoes', 'endereco', 'pix', 'cuidados'];
       const hasEmptyOptional = optionalKeys.some((k) => line.includes(`{${k}}`) && !vars[k]);
       if (hasEmptyOptional) {
         if (line.includes('{cuidados}') && output.length > 0 && /cuidado/i.test(output[output.length - 1])) {
@@ -1128,11 +1147,16 @@
     // Materiais
     renderMaterialsTab();
 
+    // Materiais: data padrão de hoje no avulso
+    const matDateEl = document.getElementById('matBuyDate');
+    if (matDateEl && !matDateEl.value) matDateEl.value = todayISO();
+    updateManualFinHint();
+
     // Pricing
     document.getElementById('inpHourlyRate').value = p.hourlyRate ?? state.settings.hourlyRate;
     document.getElementById('inpOverhead').value = p.overheadPercent ?? state.settings.overheadPercent;
     document.getElementById('inpProfitMargin').value = p.profitMargin ?? state.settings.profitMargin;
-    document.getElementById('inpSalePriceOverride').value = p.salePriceOverride > 0 ? p.salePriceOverride : '';
+    syncPricingDiscountInputs(p);
     renderPricingTab();
 
     // Specs
@@ -1250,12 +1274,95 @@
     el.classList.remove('hidden');
   }
 
+  function getPendingStockMaterials(project) {
+    return (project.materials || []).filter((m) => m.stockItemId && !m.deductedFromStock);
+  }
+
+  function renderPendingDeductBanner(project) {
+    const el = document.getElementById('pendingDeductBanner');
+    if (!el) return;
+    const pending = getPendingStockMaterials(project);
+    if (pending.length === 0) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+
+    el.innerHTML = `
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        <div>
+          <strong>📦 ${pending.length} ${pending.length === 1 ? 'material do estoque ainda sem baixa' : 'materiais do estoque ainda sem baixa'}</strong><br />
+          ${project.status === 'Em orçamento'
+            ? 'Quando a cliente aprovar o pedido, você pode descontar todos do estoque com 1 toque.'
+            : 'Estes itens foram vinculados sem desconto. Toque abaixo para dar baixa no lote mais antigo (PEPS).'}
+        </div>
+        <div>
+          <button class="btn btn-sage btn-xs" data-deduct-all-pending="1">⬇ Dar baixa nos materiais pendentes (${pending.length})</button>
+        </div>
+      </div>
+    `;
+    el.classList.remove('hidden');
+  }
+
+  function updateManualFinHint() {
+    const hintEl = document.getElementById('manualFinHint');
+    if (!hintEl) return;
+    const mode = document.getElementById('matMode').value;
+    const launchFin = document.getElementById('chkManualLaunchFin').checked;
+    const saveStock = document.getElementById('chkManualSaveStock').checked;
+
+    const finRow = document.getElementById('manualFinRow');
+    if (finRow) finRow.classList.toggle('hidden', !launchFin && !saveStock);
+
+    if (mode === 'weight') {
+      const packW = Number(document.getElementById('matPackWeight').value) || 0;
+      const packP = Number(document.getElementById('matPackPrice').value) || 0;
+      const usedG = Number(document.getElementById('matUsedGrams').value) || 0;
+      const usedCost = packW > 0 && usedG > 0 ? (packP / packW) * usedG : 0;
+      const leftover = Math.max(0, packW - usedG);
+
+      if (saveStock && packW > 0 && packP > 0) {
+        hintEl.innerHTML = `📦 Vai cadastrar o novelo no Estoque com sobra de <strong>${formatQty(leftover, 'g')}</strong>` +
+          (launchFin ? ` e lançar o novelo fechado (<strong>${formatBRL(packP)}</strong>) no Financeiro.` : '.');
+      } else if (launchFin && usedCost > 0) {
+        hintEl.innerHTML = `💰 Vai lançar <strong>${formatBRL(usedCost)}</strong> no Financeiro como compra avulsa.`;
+      } else if (saveStock) {
+        hintEl.textContent = '📦 O material também será salvo no seu Estoque com o saldo restante.';
+      } else if (launchFin) {
+        hintEl.textContent = '💰 O valor deste item avulso será registrado no Financeiro.';
+      } else {
+        hintEl.textContent = 'Apenas no cálculo da peça (sem lançar no Financeiro nem no Estoque).';
+      }
+    } else {
+      const qty = Number(document.getElementById('matQty').value) || 0;
+      const unitP = Number(document.getElementById('matUnitPrice').value) || 0;
+      const tot = qty * unitP;
+      if (saveStock && tot > 0) {
+        hintEl.innerHTML = `📦 Vai cadastrar no Estoque (já baixando ${qty} un usadas)` +
+          (launchFin ? ` e lançar <strong>${formatBRL(tot)}</strong> no Financeiro.` : '.');
+      } else if (launchFin && tot > 0) {
+        hintEl.innerHTML = `💰 Vai lançar <strong>${formatBRL(tot)}</strong> no Financeiro como compra avulsa.`;
+      } else if (saveStock) {
+        hintEl.textContent = '📦 O item também será cadastrado no seu Estoque.';
+      } else if (launchFin) {
+        hintEl.textContent = '💰 O valor deste item avulso será registrado no Financeiro.';
+      } else {
+        hintEl.textContent = 'Apenas no cálculo da peça (sem lançar no Financeiro nem no Estoque).';
+      }
+    }
+  }
+
   function renderMaterialsTab() {
     const p = getCurrentProject();
     if (!p) return;
 
     populateManualMatCategorySelect();
+    const matDateEl = document.getElementById('matBuyDate');
+    if (matDateEl && !matDateEl.value) matDateEl.value = todayISO();
+    updateManualFinHint();
+
     renderReajusteBanner('matReajusteAlert', p);
+    renderPendingDeductBanner(p);
     renderSelectedStockBox();
 
     const mats = p.materials || [];
@@ -1274,10 +1381,13 @@
 
       if (m.stockItemId) {
         detail += m.deductedFromStock ? ' · Baixado do estoque (PEPS)' : ' · Estoque (sem baixa)';
-      } else if (m.mode === 'weight' && m.totalWeightGrams) {
-        detail += ` (novelo ${m.totalWeightGrams}g por ${formatBRL(m.unitPrice)})`;
-      } else if (m.unitPrice) {
-        detail += ` × ${formatBRL(m.unitPrice)}`;
+      } else {
+        if (m.mode === 'weight' && m.totalWeightGrams) {
+          detail += ` (novelo ${m.totalWeightGrams}g por ${formatBRL(m.unitPrice)})`;
+        } else if (m.unitPrice) {
+          detail += ` × ${formatBRL(m.unitPrice)}`;
+        }
+        detail += m.financeTxId ? ' · 💰 No Financeiro' : ' · Avulso';
       }
 
       const realC = Number(m.totalCost) || 0;
@@ -1290,12 +1400,24 @@
         extraLine = `<div class="item-sub" style="color:var(--amber);">Custo real PEPS: ${formatBRL(realC)} · Orçamento: ${formatBRL(quoteC)}</div>`;
       }
 
+      const actionBtns = [];
+      if (m.stockItemId && !m.deductedFromStock) {
+        actionBtns.push(`<button class="btn btn-sage btn-xs" data-deduct-mat="${escapeHtml(m.id)}" title="Subtrair do estoque agora">⬇ Baixar</button>`);
+      }
+      if (!m.stockItemId) {
+        actionBtns.push(`<button class="btn btn-secondary btn-xs" data-promote-mat="${escapeHtml(m.id)}" title="Cadastrar este material no Estoque">📦 → Estoque</button>`);
+        if (!m.financeTxId) {
+          actionBtns.push(`<button class="btn btn-secondary btn-xs" data-fin-mat="${escapeHtml(m.id)}" title="Lançar compra no Financeiro">💰 → Fin.</button>`);
+        }
+      }
+
       return `
-        <div class="item-row">
+        <div class="item-row" style="align-items:flex-start;">
           <div class="item-info">
             <div class="item-title">${escapeHtml(m.name)} <span class="status-pill">${escapeHtml(m.category)}</span></div>
             <div class="item-sub">${escapeHtml(detail)}</div>
             ${extraLine}
+            ${actionBtns.length > 0 ? `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">${actionBtns.join('')}</div>` : ''}
           </div>
           <div class="item-right">
             <strong>${formatBRL(quoteC)}</strong>
@@ -1321,6 +1443,19 @@
       box.classList.add('hidden');
       manualBox.classList.remove('hidden');
       return;
+    }
+
+    const p = getCurrentProject();
+    const isBudget = Boolean(p && p.status === 'Em orçamento');
+    const chkDeduct = document.getElementById('chkDeductStock');
+    const budgetNote = document.getElementById('selStockBudgetNote');
+    chkDeduct.checked = !isBudget;
+    if (isBudget) {
+      budgetNote.textContent = 'Desmarcado automaticamente porque a peça está "Em orçamento". Você poderá dar baixa depois que a cliente aprovar.';
+      budgetNote.classList.remove('hidden');
+    } else {
+      budgetNote.classList.add('hidden');
+      budgetNote.textContent = '';
     }
 
     const stats = getStockStats(item);
@@ -1367,13 +1502,61 @@
     previewEl.innerHTML = txt;
   }
 
+  function syncPricingDiscountInputs(p, skipField = '') {
+    const c = calculatePricing(p);
+    const inpDisc = document.getElementById('inpDiscountPercent');
+    const inpOver = document.getElementById('inpSalePriceOverride');
+    const btnReset = document.getElementById('btnResetPriceOverride');
+    const fbRow = document.getElementById('discountFeedbackRow');
+
+    if (inpDisc && skipField !== 'discount') {
+      if (c.discountMode === 'percent' && (Number(p.discountPercent) || 0) > 0) {
+        inpDisc.value = Number(p.discountPercent);
+      } else if (c.hasOverride && c.effectiveDiscountPct > 0.05) {
+        inpDisc.value = Number(c.effectiveDiscountPct.toFixed(1));
+      } else {
+        inpDisc.value = '';
+      }
+    }
+
+    if (inpOver && skipField !== 'override') {
+      if (c.discountMode === 'percent' && (Number(p.discountPercent) || 0) > 0) {
+        inpOver.value = c.finalPrice.toFixed(2);
+      } else if ((Number(p.salePriceOverride) || 0) > 0) {
+        inpOver.value = Number(p.salePriceOverride);
+      } else {
+        inpOver.value = '';
+      }
+    }
+
+    if (btnReset) {
+      btnReset.classList.toggle('hidden', !c.hasOverride);
+    }
+
+    if (fbRow) {
+      if (c.hasOverride && c.discountAmount > 0.01) {
+        fbRow.innerHTML = `<span style="color:var(--primary-dark);font-weight:600;">🏷️ Desconto de ${c.effectiveDiscountPct.toFixed(1).replace('.', ',')}% (−${formatBRL(c.discountAmount)}) sobre o sugerido (${formatBRL(c.suggestedPrice)})</span>`;
+      } else if (c.hasOverride && c.discountAmount < -0.01) {
+        fbRow.innerHTML = `<span style="color:var(--sage);font-weight:600;">📈 Acréscimo de +${Math.abs(c.effectiveDiscountPct).toFixed(1).replace('.', ',')}% (+${formatBRL(Math.abs(c.discountAmount))}) sobre o sugerido (${formatBRL(c.suggestedPrice)})</span>`;
+      } else {
+        fbRow.textContent = `Usando o preço sugerido (${formatBRL(c.suggestedPrice)}) sem desconto.`;
+      }
+    }
+  }
+
   function renderPricingHeroOnly() {
     const p = getCurrentProject();
     if (!p) return;
     const c = calculatePricing(p);
-    document.getElementById('priceHeroLabel').textContent = c.hasOverride
-      ? `Valor Final Fechado (Sugerido: ${formatBRL(c.suggestedPrice)})`
-      : 'Preço de Venda Sugerido';
+
+    let heroLabel = 'Preço de Venda Sugerido';
+    if (c.hasOverride && c.discountAmount > 0.01) {
+      heroLabel = `Valor Final com Desconto (Sugerido: ${formatBRL(c.suggestedPrice)})`;
+    } else if (c.hasOverride) {
+      heroLabel = `Valor Final Fechado (Sugerido: ${formatBRL(c.suggestedPrice)})`;
+    }
+
+    document.getElementById('priceHeroLabel').textContent = heroLabel;
     document.getElementById('priceSuggested').textContent = formatBRL(c.finalPrice);
     document.getElementById('priceBreakdown').innerHTML = `
       <div>Materiais (orç.): <strong>${formatBRL(c.quoteMaterialsCost)}</strong></div>
@@ -1381,6 +1564,20 @@
       <div>Custos fixos (${p.overheadPercent || 0}%): <strong>${formatBRL(c.overheadCost)}</strong></div>
       <div>Lucro (${p.profitMargin || 0}%): <strong>${formatBRL(c.profitValue)}</strong></div>
     `;
+
+    const discEl = document.getElementById('priceDiscountHighlight');
+    if (discEl) {
+      if (c.hasOverride && c.discountAmount > 0.01) {
+        discEl.innerHTML = `🔻 <strong>Desconto dado: ${c.effectiveDiscountPct.toFixed(1).replace('.', ',')}%</strong> (−${formatBRL(c.discountAmount)}) · Lucro líquido após desconto: <strong>${formatBRL(c.realProfitTotal)}</strong>`;
+        discEl.classList.remove('hidden');
+      } else if (c.hasOverride && c.discountAmount < -0.01) {
+        discEl.innerHTML = `📈 <strong>Acréscimo sobre o sugerido: +${Math.abs(c.effectiveDiscountPct).toFixed(1).replace('.', ',')}%</strong> (+${formatBRL(Math.abs(c.discountAmount))})`;
+        discEl.classList.remove('hidden');
+      } else {
+        discEl.classList.add('hidden');
+        discEl.innerHTML = '';
+      }
+    }
 
     const promoEl = document.getElementById('pricePromoHighlight');
     if (c.promoSavings > 0.04) {
@@ -1397,14 +1594,21 @@
     if (!p) return;
 
     renderReajusteBanner('priceReajusteAlert', p);
+    syncPricingDiscountInputs(p);
     renderPricingHeroOnly();
 
     const c = calculatePricing(p);
+    const linkedCli = getClientById(p.clientId);
+    const cliCredit = linkedCli ? (Number(linkedCli.creditBalance) || 0) : 0;
+    const creditPill = cliCredit > 0.04
+      ? ` <span class="status-pill blue">💳 Crédito disponível: ${formatBRL(cliCredit)}</span>`
+      : '';
+
     const balanceEl = document.getElementById('balanceDueRow');
     if (c.depositPaid > 0) {
-      balanceEl.innerHTML = `Recebido: <strong style="color:var(--sage);">${formatBRL(c.depositPaid)}</strong> · Falta receber: <strong style="color:var(--primary-dark);">${formatBRL(c.balanceDue)}</strong>`;
+      balanceEl.innerHTML = `Recebido/Abatido: <strong style="color:var(--sage);">${formatBRL(c.depositPaid)}</strong> · Falta receber: <strong style="color:var(--primary-dark);">${formatBRL(c.balanceDue)}</strong>${creditPill}`;
     } else {
-      balanceEl.textContent = `Nenhum pagamento registrado ainda · Falta receber: ${formatBRL(c.finalPrice)}`;
+      balanceEl.innerHTML = `Nenhum pagamento registrado ainda · Falta receber: <strong>${formatBRL(c.finalPrice)}</strong>${creditPill}`;
     }
 
     const payments = getProjectPayments(p.id);
@@ -1412,17 +1616,24 @@
     if (payments.length === 0) {
       payList.innerHTML = '';
     } else {
-      payList.innerHTML = payments.map((tx) => `
-        <div class="item-row" style="padding:6px 0;">
-          <div class="item-info">
-            <div class="item-sub"><strong>${escapeHtml(tx.description)}</strong> · ${formatDateBR(tx.date)} (${escapeHtml(tx.paymentMethod || 'Pix')})</div>
+      payList.innerHTML = payments.map((tx) => {
+        const isCredit = tx.type === 'credito_usado';
+        return `
+          <div class="item-row" style="padding:6px 0;">
+            <div class="item-info">
+              <div class="item-sub">
+                <strong>${escapeHtml(tx.description)}</strong>
+                ${isCredit ? '<span class="status-pill blue">Crédito</span>' : ''}
+                · ${formatDateBR(tx.date)} (${escapeHtml(tx.paymentMethod || 'Pix')})
+              </div>
+            </div>
+            <div class="item-right">
+              <strong style="color:${isCredit ? 'var(--blue)' : 'var(--sage)'};font-size:0.85rem;">${isCredit ? '💳 ' : '+'}${formatBRL(tx.amount)}</strong>
+              <button class="btn btn-danger btn-xs" data-del-proj-tx="${escapeHtml(tx.id)}" title="${isCredit ? 'Remover e devolver crédito à cliente' : 'Remover pagamento'}">✕</button>
+            </div>
           </div>
-          <div class="item-right">
-            <strong style="color:var(--sage);font-size:0.85rem;">+${formatBRL(tx.amount)}</strong>
-            <button class="btn btn-danger btn-xs" data-del-proj-tx="${escapeHtml(tx.id)}">✕</button>
-          </div>
-        </div>
-      `).join('');
+        `;
+      }).join('');
     }
 
     populateTemplateSelector();
@@ -1803,9 +2014,9 @@
           <input id="credVal" type="number" step="0.01" min="0" placeholder="50.00" autofocus />
         </div>
       </div>
-      <label class="checkbox-row">
-        <input id="chkCredFin" type="checkbox" />
-        <span>Registrar entrada no Financeiro (ao adicionar adiantamento)</span>
+      <label class="checkbox-row" id="rowChkCredFin">
+        <input id="chkCredFin" type="checkbox" checked />
+        <span>Registrar entrada no Financeiro (evita duplicar ao abater na peça)</span>
       </label>
       <div style="display:flex; gap:8px; margin-top:10px;">
         <button id="btnCancelCred" class="btn btn-secondary" style="flex:1;">Cancelar</button>
@@ -1813,6 +2024,9 @@
       </div>
     `);
 
+    document.getElementById('credOp').onchange = (e) => {
+      document.getElementById('rowChkCredFin').classList.toggle('hidden', e.target.value !== 'add');
+    };
     document.getElementById('btnCancelCred').onclick = () => openClientDetailModal(fresh);
     document.getElementById('btnSaveCred').onclick = async () => {
       const op = document.getElementById('credOp').value;
@@ -2091,9 +2305,9 @@
       </div>
     `;
 
-    // Lucratividade Real (CMV baseado no custo real pago — já captura ganho extra de promoções!)
+    // Lucratividade Real (CMV baseado no custo real pago — inclui vendas e créditos abatidos nas peças)
     const paidByProject = {};
-    inRange.filter((t) => t.type === 'venda' && t.projectId).forEach((t) => {
+    inRange.filter((t) => (t.type === 'venda' || t.type === 'credito_usado') && t.projectId).forEach((t) => {
       paidByProject[t.projectId] = (paidByProject[t.projectId] || 0) + (Number(t.amount) || 0);
     });
 
@@ -2153,17 +2367,20 @@
 
     txListEl.innerHTML = filteredTx.map((t) => {
       const isIncome = t.type === 'venda';
-      const badgeCls = t.type === 'venda' ? 'ok' : (t.type === 'compra_estoque' ? 'blue' : 'out');
-      const badgeTxt = t.type === 'venda' ? 'Venda' : (t.type === 'compra_estoque' ? 'Estoque' : 'Despesa');
+      const isCreditUse = t.type === 'credito_usado';
+      const badgeCls = isIncome ? 'ok' : (isCreditUse ? 'blue' : (t.type === 'compra_estoque' ? 'blue' : 'out'));
+      const badgeTxt = isIncome ? 'Venda' : (isCreditUse ? 'Crédito Abatido' : (t.type === 'compra_estoque' ? 'Estoque' : 'Despesa'));
+      const valColor = isIncome ? 'var(--sage)' : (isCreditUse ? 'var(--blue)' : 'var(--danger)');
+      const valPrefix = isIncome ? '+' : (isCreditUse ? '💳 ' : '−');
       return `
         <div class="item-row">
           <div class="item-info">
             <div class="item-title">${escapeHtml(t.description)} <span class="status-pill ${badgeCls}">${badgeTxt}</span></div>
-            <div class="item-sub">${formatDateBR(t.date)} · ${escapeHtml(t.category || 'Geral')} · ${escapeHtml(t.paymentMethod || 'Pix')}</div>
+            <div class="item-sub">${formatDateBR(t.date)} · ${escapeHtml(t.category || 'Geral')} · ${escapeHtml(t.paymentMethod || 'Pix')}${isCreditUse ? ' · (não duplica caixa)' : ''}</div>
           </div>
           <div class="item-right">
-            <strong style="color:${isIncome ? 'var(--sage)' : 'var(--danger)'};">${isIncome ? '+' : '−'}${formatBRL(t.amount)}</strong>
-            <button class="btn btn-danger btn-xs" data-del-tx="${escapeHtml(t.id)}" title="Excluir lançamento">✕</button>
+            <strong style="color:${valColor};">${valPrefix}${formatBRL(t.amount)}</strong>
+            <button class="btn btn-danger btn-xs" data-del-tx="${escapeHtml(t.id)}" title="${isCreditUse ? 'Excluir e devolver crédito à cliente' : 'Excluir lançamento'}">✕</button>
           </div>
         </div>
       `;
@@ -2235,7 +2452,7 @@
   }
 
   function renderCategoryBars(inRange) {
-    const outflows = inRange.filter((t) => t.type !== 'venda');
+    const outflows = inRange.filter((t) => t.type === 'compra_estoque' || t.type === 'despesa');
     const container = document.getElementById('finCategoryBars');
     if (outflows.length === 0) {
       container.innerHTML = '<div class="item-sub">Sem compras ou despesas registradas neste período.</div>';
@@ -2415,6 +2632,8 @@
         profitMargin: state.settings.profitMargin,
         depositPaid: 0,
         salePriceOverride: 0,
+        discountPercent: 0,
+        discountMode: '',
         rowCounter: 0,
         recipeUrl: '',
         recipeText: '',
@@ -2504,17 +2723,21 @@
               <input id="stkInitRegular" type="number" step="0.01" min="0" placeholder="Ex: 145.00" />
             </div>
             <div class="form-group full" id="stkInitPromoHint" style="margin-top:-6px; margin-bottom:8px; font-size:0.79rem; color:var(--purple);"></div>
-            <div class="form-group">
-              <label for="stkInitDate">Data da compra</label>
-              <input id="stkInitDate" type="date" value="${todayISO()}" />
-            </div>
-            <div class="form-group">
-              <label for="stkInitMethod">Pagamento</label>
-              <select id="stkInitMethod">
-                <option value="Pix">Pix</option>
-                <option value="Cartão">Cartão</option>
-                <option value="Dinheiro">Dinheiro</option>
-              </select>
+            <div class="form-group full" style="margin-bottom:0;">
+              <div class="form-grid stack-xs">
+                <div class="form-group">
+                  <label for="stkInitDate">Data da compra</label>
+                  <input id="stkInitDate" type="date" value="${todayISO()}" />
+                </div>
+                <div class="form-group">
+                  <label for="stkInitMethod">Pagamento</label>
+                  <select id="stkInitMethod">
+                    <option value="Pix">Pix</option>
+                    <option value="Cartão">Cartão</option>
+                    <option value="Dinheiro">Dinheiro</option>
+                  </select>
+                </div>
+              </div>
             </div>
           </div>
           <label class="checkbox-row">
@@ -2690,17 +2913,21 @@
           <label for="reRegular">Valor comum / sem promo (opcional)</label>
           <input id="reRegular" type="number" step="0.01" min="0" placeholder="145.00" />
         </div>
-        <div class="form-group">
-          <label for="reDate">Data da compra</label>
-          <input id="reDate" type="date" value="${todayISO()}" />
-        </div>
-        <div class="form-group">
-          <label for="reMethod">Pagamento</label>
-          <select id="reMethod">
-            <option value="Pix">Pix</option>
-            <option value="Cartão">Cartão</option>
-            <option value="Dinheiro">Dinheiro</option>
-          </select>
+        <div class="form-group full" style="margin-bottom:0;">
+          <div class="form-grid stack-xs">
+            <div class="form-group">
+              <label for="reDate">Data da compra</label>
+              <input id="reDate" type="date" value="${todayISO()}" />
+            </div>
+            <div class="form-group">
+              <label for="reMethod">Pagamento</label>
+              <select id="reMethod">
+                <option value="Pix">Pix</option>
+                <option value="Cartão">Cartão</option>
+                <option value="Dinheiro">Dinheiro</option>
+              </select>
+            </div>
+          </div>
         </div>
         <div class="form-group full">
           <label for="reNote">Observação / Loja (opcional)</label>
@@ -2924,24 +3151,51 @@
     const p = getCurrentProject();
     if (!p) return;
     const c = calculatePricing(p);
-    const suggested = c.balanceDue > 0 ? c.balanceDue : c.finalPrice;
+    const linkedClient = getClientById(p.clientId);
+    const clientCredit = linkedClient ? Math.max(0, Number(linkedClient.creditBalance) || 0) : 0;
+    const hasCredit = clientCredit > 0.009;
+    const targetDue = c.balanceDue > 0 ? c.balanceDue : c.finalPrice;
+    const defaultCreditUse = hasCredit ? Number(Math.min(clientCredit, targetDue).toFixed(2)) : 0;
+    const defaultCash = hasCredit ? Number(Math.max(0, targetDue - defaultCreditUse).toFixed(2)) : Number(targetDue.toFixed(2));
 
     openModal(`
       <h3 style="margin:0 0 8px;">Registrar Pagamento da Peça</h3>
       <p class="item-sub" style="margin:0 0 12px;">
         <strong>${escapeHtml(p.name)}</strong> · Falta receber: <strong>${formatBRL(c.balanceDue)}</strong>
       </p>
-      <div class="form-grid">
+
+      ${hasCredit ? `
+        <div style="background:var(--blue-soft); border:1px solid #C5DCEB; border-radius:12px; padding:11px; margin-bottom:12px;">
+          <div style="font-weight:700; font-size:0.88rem; color:var(--blue); margin-bottom:4px;">
+            💳 Crédito disponível de ${escapeHtml(linkedClient.name)}: ${formatBRL(clientCredit)}
+          </div>
+          <label class="checkbox-row" style="margin:4px 0 8px;">
+            <input id="chkUseClientCredit" type="checkbox" checked />
+            <span>Abater saldo/crédito da cliente neste pagamento</span>
+          </label>
+          <div id="creditUseBox">
+            <div class="form-group" style="margin-bottom:6px;">
+              <label for="payCreditAmount">Valor a abater do crédito (máx. ${formatBRL(clientCredit)})</label>
+              <input id="payCreditAmount" type="number" step="0.01" min="0" max="${clientCredit.toFixed(2)}" value="${defaultCreditUse.toFixed(2)}" />
+            </div>
+            <div class="item-sub" style="font-size:0.75rem;">
+              ℹ️ O valor abatido do crédito quita a peça e reduz o saldo da cliente sem duplicar entrada no Fluxo de Caixa.
+            </div>
+          </div>
+        </div>
+      ` : ''}
+
+      <div class="form-grid stack-xs">
         <div class="form-group">
-          <label for="payAmount">Valor recebido (R$) *</label>
-          <input id="payAmount" type="number" step="0.01" min="0.01" value="${suggested.toFixed(2)}" />
+          <label for="payAmount">${hasCredit ? 'Valor novo recebido (R$ — Pix/Dinheiro)' : 'Valor recebido (R$) *'}</label>
+          <input id="payAmount" type="number" step="0.01" min="0" value="${defaultCash.toFixed(2)}" />
         </div>
         <div class="form-group">
           <label for="payDate">Data do pagamento</label>
           <input id="payDate" type="date" value="${todayISO()}" />
         </div>
         <div class="form-group">
-          <label for="payMethod">Forma de pagamento</label>
+          <label for="payMethod">Forma de pagamento (valor novo)</label>
           <select id="payMethod">
             <option value="Pix">Pix</option>
             <option value="Cartão">Cartão</option>
@@ -2953,53 +3207,130 @@
           <label for="payDesc">Descrição</label>
           <select id="payDesc">
             <option value="Sinal (50%)">Sinal (50%)</option>
-            <option value="Pagamento final">Pagamento final</option>
-            <option value="Pagamento integral">Pagamento integral</option>
+            <option value="Pagamento final" ${c.depositPaid > 0 ? 'selected' : ''}>Pagamento final</option>
+            <option value="Pagamento integral" ${c.depositPaid === 0 ? 'selected' : ''}>Pagamento integral</option>
           </select>
         </div>
       </div>
+
+      <div id="paySummaryHint" class="item-sub" style="background:var(--surface-soft); border-radius:10px; padding:9px 10px; margin-bottom:10px;"></div>
+
       <label class="checkbox-row">
-        <input id="chkMarkDelivered" type="checkbox" ${c.balanceDue <= suggested + 0.01 ? 'checked' : ''} />
+        <input id="chkMarkDelivered" type="checkbox" ${c.balanceDue <= (defaultCash + defaultCreditUse) + 0.01 ? 'checked' : ''} />
         <span>Marcar peça como "Entregue" ao quitar</span>
       </label>
       <div style="display:flex; gap:8px; margin-top:10px;">
         <button id="btnCancelPay" class="btn btn-secondary" style="flex:1;">Cancelar</button>
-        <button id="btnConfirmPay" class="btn btn-sage" style="flex:1;">Salvar no Financeiro</button>
+        <button id="btnConfirmPay" class="btn btn-sage" style="flex:1;">Confirmar Pagamento</button>
       </div>
     `);
 
+    const updatePaySummary = (recalcCash = false) => {
+      const useCred = hasCredit && document.getElementById('chkUseClientCredit').checked;
+      let credAmt = 0;
+      if (hasCredit) {
+        document.getElementById('creditUseBox').classList.toggle('hidden', !useCred);
+        if (useCred) {
+          credAmt = Math.min(clientCredit, Math.max(0, Number(document.getElementById('payCreditAmount').value) || 0));
+        }
+        if (recalcCash) {
+          const remCash = Math.max(0, targetDue - credAmt);
+          document.getElementById('payAmount').value = remCash.toFixed(2);
+        }
+      }
+      const cashAmt = Math.max(0, Number(document.getElementById('payAmount').value) || 0);
+      const totalNow = credAmt + cashAmt;
+      const newRemaining = Math.max(0, c.balanceDue - totalNow);
+      const newClientCred = Math.max(0, clientCredit - credAmt);
+
+      let parts = [];
+      if (credAmt > 0.009) parts.push(`<strong>${formatBRL(credAmt)}</strong> do crédito`);
+      if (cashAmt > 0.009) parts.push(`<strong>${formatBRL(cashAmt)}</strong> (${document.getElementById('payMethod').value})`);
+
+      const sumEl = document.getElementById('paySummaryHint');
+      if (totalNow <= 0.009) {
+        sumEl.textContent = 'Informe um valor recebido ou um valor a abater do crédito.';
+      } else {
+        sumEl.innerHTML =
+          `Total aplicado agora: <strong>${formatBRL(totalNow)}</strong> (${parts.join(' + ')})` +
+          `<br />Restará na peça: <strong>${formatBRL(newRemaining)}</strong>` +
+          (hasCredit ? ` · Saldo restante da cliente: <strong>${formatBRL(newClientCred)}</strong>` : '');
+      }
+    };
+
+    if (hasCredit) {
+      document.getElementById('chkUseClientCredit').onchange = () => updatePaySummary(true);
+      document.getElementById('payCreditAmount').oninput = () => updatePaySummary(true);
+    }
+    document.getElementById('payAmount').oninput = () => updatePaySummary(false);
+    document.getElementById('payMethod').onchange = () => updatePaySummary(false);
+    updatePaySummary(false);
+
     document.getElementById('btnCancelPay').onclick = closeModal;
     document.getElementById('btnConfirmPay').onclick = async () => {
-      const amount = Number(document.getElementById('payAmount').value);
+      const useCred = hasCredit && document.getElementById('chkUseClientCredit').checked;
+      const creditToUse = useCred ? Number((Number(document.getElementById('payCreditAmount').value) || 0).toFixed(2)) : 0;
+      const cashAmount = Number((Number(document.getElementById('payAmount').value) || 0).toFixed(2));
       const date = document.getElementById('payDate').value || todayISO();
       const paymentMethod = document.getElementById('payMethod').value;
       const descPrefix = document.getElementById('payDesc').value;
       const markDel = document.getElementById('chkMarkDelivered').checked;
 
-      if (!amount || amount <= 0) return showToast('Informe um valor válido.');
+      if (creditToUse < 0 || cashAmount < 0 || (creditToUse + cashAmount) <= 0.009) {
+        return showToast('Informe um valor recebido ou um valor de crédito maior que zero.');
+      }
+      if (creditToUse > clientCredit + 0.01) {
+        return showToast(`Crédito máximo disponível: ${formatBRL(clientCredit)}.`);
+      }
 
-      await saveTransaction({
-        id: uid(),
-        type: 'venda',
-        date,
-        amount,
-        description: `${descPrefix} — ${p.name}${p.clientName ? ` (${p.clientName})` : ''}`,
-        category: 'Venda / Encomenda',
-        paymentMethod,
-        projectId: p.id,
-        clientId: p.clientId || '',
-        createdAt: Date.now()
-      });
+      if (creditToUse > 0 && linkedClient) {
+        linkedClient.creditBalance = Math.max(0, Number((clientCredit - creditToUse).toFixed(2)));
+        await saveClient(linkedClient, false);
+
+        await saveTransaction({
+          id: uid(),
+          type: 'credito_usado',
+          date,
+          amount: creditToUse,
+          description: `Abatimento de crédito — ${p.name} (${linkedClient.name})`,
+          category: 'Abatimento Crédito',
+          paymentMethod: 'Crédito Cliente',
+          projectId: p.id,
+          clientId: linkedClient.id,
+          createdAt: Date.now()
+        }, false);
+      }
+
+      if (cashAmount > 0) {
+        await saveTransaction({
+          id: uid(),
+          type: 'venda',
+          date,
+          amount: cashAmount,
+          description: `${descPrefix} — ${p.name}${p.clientName ? ` (${p.clientName})` : ''}`,
+          category: 'Venda / Encomenda',
+          paymentMethod,
+          projectId: p.id,
+          clientId: p.clientId || '',
+          createdAt: Date.now()
+        }, false);
+      }
 
       p.depositPaid = getProjectPaidTotal(p);
       if (markDel && getProjectPaidTotal(p) >= calculatePricing(p).finalPrice - 0.05) {
         p.status = 'Entregue';
         document.getElementById('specStatus').value = p.status;
       }
-      await saveProject(p, false);
+      await saveProject(p, true);
       closeModal();
       renderPricingTab();
-      showToast('Pagamento registrado no Financeiro!');
+      if (creditToUse > 0 && cashAmount > 0) {
+        showToast(`Abatido ${formatBRL(creditToUse)} do crédito + ${formatBRL(cashAmount)} registrados!`);
+      } else if (creditToUse > 0) {
+        showToast(`${formatBRL(creditToUse)} abatido do crédito da cliente!`);
+      } else {
+        showToast('Pagamento registrado no Financeiro!');
+      }
     };
   }
 
@@ -3084,7 +3415,7 @@
 
   function openTemplateModal(editTpl = null) {
     const isEdit = Boolean(editTpl);
-    const vars = ['{cliente}', '{peca}', '{valor}', '{sinal}', '{saldo}', '{entrega}', '{material}', '{dimensoes}', '{endereco}', '{pix}', '{cuidados}'];
+    const vars = ['{cliente}', '{peca}', '{valor}', '{desconto}', '{sinal}', '{saldo}', '{entrega}', '{material}', '{dimensoes}', '{endereco}', '{pix}', '{cuidados}'];
 
     openModal(`
       <h3 style="margin:0 0 12px;">${isEdit ? 'Editar Modelo de Mensagem' : 'Novo Modelo de Mensagem'}</h3>
@@ -3173,13 +3504,21 @@
         await saveProject(other, false);
       }
       p.activeSessionStart = Date.now();
-      if (p.status === 'Em orçamento' || p.status === 'Aguardando material') {
+      const wasBudget = p.status === 'Em orçamento' || p.status === 'Aguardando material';
+      if (wasBudget) {
         p.status = 'Em produção';
         document.getElementById('specStatus').value = p.status;
       }
       await saveProject(p, false);
       updateTimerDisplay();
       showToast('Cronômetro iniciado!');
+
+      const pending = getPendingStockMaterials(p);
+      if (wasBudget && pending.length > 0) {
+        if (confirm(`Esta peça passou para "Em produção" e tem ${pending.length} material(is) do estoque sem baixa. Deseja dar baixa automática no estoque agora (PEPS)?`)) {
+          await deductAllPendingMaterials(p);
+        }
+      }
     } else {
       const startTs = p.activeSessionStart;
       const endTs = Date.now();
@@ -3312,6 +3651,73 @@
     showToast(deduct ? 'Material vinculado e baixado do estoque!' : 'Material vinculado à peça!');
   }
 
+  async function deductSingleMaterial(project, mat, silent = false) {
+    if (!mat || !mat.stockItemId || mat.deductedFromStock) return { ok: false, reason: 'already' };
+    const stockItem = state.inventory.find((i) => i.id === mat.stockItemId);
+    if (!stockItem) {
+      if (!silent) showToast('Este produto não existe mais no Estoque.');
+      return { ok: false, reason: 'missing' };
+    }
+
+    const qty = mat.mode === 'weight' ? (Number(mat.usedWeightGrams ?? mat.qty) || 0) : (Number(mat.qty) || 0);
+    if (qty <= 0) return { ok: false, reason: 'zero' };
+
+    const sim = simulateFifoConsumption(stockItem, qty);
+    if (sim.allocations.length === 0) {
+      if (!silent) showToast(`"${stockItem.name}" está sem saldo no estoque (Em falta).`);
+      return { ok: false, reason: 'empty' };
+    }
+
+    await applyStockDeduction(stockItem, sim.allocations);
+    mat.deductedFromStock = true;
+    mat.allocations = sim.allocations;
+    mat.totalCost = sim.realCost;
+    mat.unitPrice = sim.latestUnitPrice;
+    mat.regularUnitPrice = sim.latestRegularUnitPrice;
+    if (!mat.quoteCost || mat.quoteCost <= 0) {
+      mat.quoteCost = sim.regularCost;
+    }
+
+    if (!silent) {
+      await saveProject(project);
+      renderMaterialsTab();
+      renderPricingTab();
+      if (sim.shortfallQty > 0) {
+        showToast(`Baixa parcial realizada (faltaram ${formatQty(sim.shortfallQty, stockItem.unitType)} no estoque).`);
+      } else {
+        showToast('Baixa no estoque realizada (PEPS)!');
+      }
+    }
+    return { ok: true, shortfallQty: sim.shortfallQty };
+  }
+
+  async function deductAllPendingMaterials(project) {
+    const pending = getPendingStockMaterials(project);
+    if (pending.length === 0) return;
+
+    let done = 0;
+    let skippedEmpty = 0;
+    for (const mat of pending) {
+      const res = await deductSingleMaterial(project, mat, true);
+      if (res.ok) done++;
+      else if (res.reason === 'empty' || res.reason === 'missing') skippedEmpty++;
+    }
+
+    if (done > 0) {
+      await saveProject(project);
+      renderMaterialsTab();
+      renderPricingTab();
+    }
+
+    if (done > 0 && skippedEmpty > 0) {
+      showToast(`Baixa feita em ${done} item(ns). ${skippedEmpty} estava(m) sem saldo.`);
+    } else if (done > 0) {
+      showToast(`Baixa realizada em ${done} ${done === 1 ? 'material' : 'materiais'}!`);
+    } else {
+      showToast('Nenhum item pôde ser baixado (estoque em falta).');
+    }
+  }
+
   async function addManualMaterialToProject() {
     const p = getCurrentProject();
     if (!p) return;
@@ -3319,18 +3725,43 @@
     const name = document.getElementById('matName').value.trim();
     const category = document.getElementById('matCategory').value;
     const mode = document.getElementById('matMode').value;
+    const buyDate = document.getElementById('matBuyDate').value || todayISO();
+    const payMethod = document.getElementById('matPayMethod').value || 'Pix';
+    const launchFin = document.getElementById('chkManualLaunchFin').checked;
+    const saveToStock = document.getElementById('chkManualSaveStock').checked;
+
     if (!name) return showToast('Digite o nome do material.');
 
     let item = null;
+    let stockQtyTotal = 0;
+    let stockUsedQty = 0;
+    let stockTotalPaid = 0;
+
     if (mode === 'weight') {
       const totalWeightGrams = Number(document.getElementById('matPackWeight').value);
-      const unitPrice = Number(document.getElementById('matPackPrice').value);
+      const packPrice = Number(document.getElementById('matPackPrice').value);
       const usedWeightGrams = Number(document.getElementById('matUsedGrams').value);
-      if (!totalWeightGrams || !usedWeightGrams || unitPrice < 0 || isNaN(unitPrice)) {
+      if (!totalWeightGrams || !usedWeightGrams || packPrice < 0 || isNaN(packPrice)) {
         return showToast('Preencha peso do novelo, preço e gramas usadas.');
       }
-      const totalCost = (unitPrice / totalWeightGrams) * usedWeightGrams;
-      item = { id: uid(), name, category, mode, totalWeightGrams, unitPrice, usedWeightGrams, qty: usedWeightGrams, totalCost, quoteCost: totalCost };
+      const totalCost = (packPrice / totalWeightGrams) * usedWeightGrams;
+      item = {
+        id: uid(),
+        name,
+        category,
+        mode,
+        totalWeightGrams,
+        unitPrice: packPrice,
+        usedWeightGrams,
+        qty: usedWeightGrams,
+        totalCost,
+        quoteCost: totalCost,
+        buyDate,
+        paymentMethod: payMethod
+      };
+      stockQtyTotal = totalWeightGrams;
+      stockUsedQty = usedWeightGrams;
+      stockTotalPaid = packPrice;
     } else {
       const qty = Number(document.getElementById('matQty').value);
       const unitPrice = Number(document.getElementById('matUnitPrice').value);
@@ -3338,7 +3769,99 @@
         return showToast('Preencha quantidade e valor unitário.');
       }
       const totalCost = qty * unitPrice;
-      item = { id: uid(), name, category, mode, qty, unitPrice, totalCost, quoteCost: totalCost };
+      item = {
+        id: uid(),
+        name,
+        category,
+        mode,
+        qty,
+        unitPrice,
+        totalCost,
+        quoteCost: totalCost,
+        buyDate,
+        paymentMethod: payMethod
+      };
+      stockQtyTotal = qty;
+      stockUsedQty = qty;
+      stockTotalPaid = totalCost;
+    }
+
+    if (saveToStock) {
+      const unitType = mode === 'weight' ? 'g' : 'un';
+      const lotId = uid();
+      const stockItemId = uid();
+      const perUnitCost = stockQtyTotal > 0 ? stockTotalPaid / stockQtyTotal : 0;
+      const shouldDeduct = p.status !== 'Em orçamento';
+      const deductedQty = shouldDeduct ? Math.min(stockQtyTotal, stockUsedQty) : 0;
+      const remainingQty = Math.max(0, Number((stockQtyTotal - deductedQty).toFixed(4)));
+
+      const newStockItem = {
+        id: stockItemId,
+        name,
+        category,
+        unitType,
+        colorLot: '',
+        minStock: 0,
+        supplierUrl: '',
+        photo: '',
+        lots: [
+          {
+            id: lotId,
+            date: buyDate,
+            initialQty: stockQtyTotal,
+            remainingQty,
+            totalPaid: stockTotalPaid,
+            unitPrice: perUnitCost,
+            regularTotalPaid: stockTotalPaid,
+            regularUnitPrice: perUnitCost,
+            note: `Cadastrado pela peça: ${p.name}`,
+            createdAt: Date.now()
+          }
+        ],
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      };
+      await saveInventoryItem(newStockItem, false);
+
+      item.stockItemId = stockItemId;
+      item.unitPrice = perUnitCost;
+      item.regularUnitPrice = perUnitCost;
+      item.deductedFromStock = shouldDeduct && deductedQty > 0;
+      item.allocations = item.deductedFromStock
+        ? [{ lotId, qty: deductedQty, unitPrice: perUnitCost, regularUnitPrice: perUnitCost }]
+        : [];
+
+      if (launchFin && stockTotalPaid > 0) {
+        const txId = uid();
+        await saveTransaction({
+          id: txId,
+          type: 'compra_estoque',
+          date: buyDate,
+          amount: stockTotalPaid,
+          description: `Compra: ${name} (${formatQty(stockQtyTotal, unitType)})`,
+          category,
+          paymentMethod: payMethod,
+          stockItemId,
+          lotId,
+          createdAt: Date.now()
+        }, false);
+        item.financeTxId = txId;
+      }
+    } else if (launchFin && item.totalCost > 0) {
+      const txId = uid();
+      await saveTransaction({
+        id: txId,
+        type: 'compra_estoque',
+        date: buyDate,
+        amount: Number(item.totalCost.toFixed(2)),
+        description: `Material avulso: ${name} (${p.name})`,
+        category,
+        paymentMethod: payMethod,
+        projectId: p.id,
+        materialId: item.id,
+        createdAt: Date.now()
+      }, false);
+      item.financeTxId = txId;
     }
 
     p.materials = p.materials || [];
@@ -3348,10 +3871,243 @@
     document.getElementById('matName').value = '';
     document.getElementById('matUsedGrams').value = '';
     document.getElementById('matUnitPrice').value = '';
+    document.getElementById('chkManualSaveStock').checked = false;
+    updateManualFinHint();
 
     renderMaterialsTab();
     renderPricingTab();
-    showToast('Item avulso adicionado!');
+    if (saveToStock && launchFin) {
+      showToast('Material adicionado, salvo no Estoque e lançado no Financeiro!');
+    } else if (saveToStock) {
+      showToast('Material adicionado e salvo no Estoque!');
+    } else if (launchFin) {
+      showToast('Material avulso adicionado e lançado no Financeiro!');
+    } else {
+      showToast('Item avulso adicionado!');
+    }
+  }
+
+  async function launchExistingAvulsoToFinance(project, mat) {
+    if (!mat || mat.financeTxId) return;
+    const amount = Number((mat.totalCost || 0).toFixed(2));
+    if (amount <= 0) return showToast('Este material está com custo R$ 0,00.');
+
+    const txId = uid();
+    await saveTransaction({
+      id: txId,
+      type: 'compra_estoque',
+      date: mat.buyDate || todayISO(),
+      amount,
+      description: `Material avulso: ${mat.name} (${project.name})`,
+      category: mat.category || 'Aviamento',
+      paymentMethod: mat.paymentMethod || 'Pix',
+      projectId: project.id,
+      materialId: mat.id,
+      createdAt: Date.now()
+    }, false);
+
+    mat.financeTxId = txId;
+    await saveProject(project);
+    renderMaterialsTab();
+    showToast('Material avulso lançado no Financeiro!');
+  }
+
+  function openPromoteMaterialToStockModal(project, mat) {
+    const unitType = mat.mode === 'weight' ? 'g' : 'un';
+    const usedQty = mat.mode === 'weight' ? (Number(mat.usedWeightGrams ?? mat.qty) || 0) : (Number(mat.qty) || 0);
+    const defaultInitQty = mat.mode === 'weight' ? (Number(mat.totalWeightGrams) || usedQty) : usedQty;
+    const defaultTotalPaid = mat.mode === 'weight'
+      ? (Number(mat.unitPrice) || Number(mat.totalCost) || 0)
+      : (Number(mat.totalCost) || 0);
+    const cats = [...getProductCategories()];
+    if (mat.category && !cats.includes(mat.category)) cats.push(mat.category);
+    const hasFinTx = Boolean(mat.financeTxId);
+
+    openModal(`
+      <h3 style="margin:0 0 6px;">Levar Material para o Estoque</h3>
+      <p class="item-sub" style="margin:0 0 12px;">
+        Já usado nesta peça: <strong>${formatQty(usedQty, unitType)}</strong>. Informe o total que você comprou — o app calcula a sobra automaticamente!
+      </p>
+      <div class="form-grid">
+        <div class="form-group full">
+          <label for="promName">Nome no Estoque *</label>
+          <input id="promName" type="text" value="${escapeHtml(mat.name)}" />
+        </div>
+        <div class="form-group">
+          <label for="promCategory">Categoria</label>
+          <select id="promCategory">
+            ${cats.map((c) => `<option value="${escapeHtml(c)}" ${mat.category === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="promColorLot">Cor / Especificação</label>
+          <input id="promColorLot" type="text" placeholder="Opcional" />
+        </div>
+        <div class="form-group full">
+          <label for="promTotalQty">Quantidade total comprada (${unitType}) *</label>
+          <input id="promTotalQty" type="number" step="0.1" min="0.1" value="${defaultInitQty}" />
+        </div>
+        <div class="form-group">
+          <label for="promTotalPaid">Valor pago total (R$) *</label>
+          <input id="promTotalPaid" type="number" step="0.01" min="0" value="${defaultTotalPaid.toFixed(2)}" />
+        </div>
+        <div class="form-group">
+          <label for="promRegularPaid">Valor comum / sem promo (opcional)</label>
+          <input id="promRegularPaid" type="number" step="0.01" min="0" placeholder="Se comprou em promo" />
+        </div>
+        <div class="form-group full">
+          <label for="promUrl">Link da loja / fornecedor (opcional)</label>
+          <input id="promUrl" type="url" placeholder="https://..." />
+        </div>
+        <div class="form-group full" style="margin-bottom:0;">
+          <div class="form-grid stack-xs">
+            <div class="form-group">
+              <label for="promDate">Data da compra</label>
+              <input id="promDate" type="date" value="${escapeHtml(mat.buyDate || todayISO())}" />
+            </div>
+            <div class="form-group">
+              <label for="promMethod">Pagamento</label>
+              <select id="promMethod">
+                <option value="Pix" ${mat.paymentMethod === 'Pix' ? 'selected' : ''}>Pix</option>
+                <option value="Cartão" ${mat.paymentMethod === 'Cartão' ? 'selected' : ''}>Cartão</option>
+                <option value="Dinheiro" ${mat.paymentMethod === 'Dinheiro' ? 'selected' : ''}>Dinheiro</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="promRemainHint" class="item-sub" style="margin-bottom:8px;"></div>
+
+      <label class="checkbox-row">
+        <input id="chkPromDeduct" type="checkbox" ${project.status !== 'Em orçamento' ? 'checked' : ''} />
+        <span>Descontar os ${formatQty(usedQty, unitType)} usados nesta peça do saldo</span>
+      </label>
+      <label class="checkbox-row">
+        <input id="chkPromFin" type="checkbox" checked />
+        <span>${hasFinTx ? 'Atualizar lançamento já existente no Financeiro (sem duplicar)' : 'Lançar esta compra no Financeiro'}</span>
+      </label>
+
+      <div style="display:flex; gap:8px; margin-top:10px;">
+        <button id="btnCancelProm" class="btn btn-secondary" style="flex:1;">Cancelar</button>
+        <button id="btnConfirmProm" class="btn btn-sage" style="flex:1;">Salvar no Estoque</button>
+      </div>
+    `);
+
+    const updatePromHint = () => {
+      const totQ = Number(document.getElementById('promTotalQty').value) || 0;
+      const deduct = document.getElementById('chkPromDeduct').checked;
+      const rem = deduct ? Math.max(0, totQ - usedQty) : totQ;
+      document.getElementById('promRemainHint').innerHTML =
+        `Saldo que ficará disponível no Estoque: <strong>${formatQty(rem, unitType)}</strong>`;
+    };
+    updatePromHint();
+    document.getElementById('promTotalQty').oninput = updatePromHint;
+    document.getElementById('chkPromDeduct').onchange = updatePromHint;
+    document.getElementById('btnCancelProm').onclick = closeModal;
+
+    document.getElementById('btnConfirmProm').onclick = async () => {
+      const name = document.getElementById('promName').value.trim();
+      const category = document.getElementById('promCategory').value;
+      const colorLot = document.getElementById('promColorLot').value.trim();
+      const totalQty = Number(document.getElementById('promTotalQty').value);
+      const totalPaid = Number(document.getElementById('promTotalPaid').value);
+      const regInput = Number(document.getElementById('promRegularPaid').value);
+      const regularTotalPaid = regInput > 0 ? regInput : totalPaid;
+      const supplierUrl = document.getElementById('promUrl').value.trim();
+      const date = document.getElementById('promDate').value || todayISO();
+      const method = document.getElementById('promMethod').value;
+      const deduct = document.getElementById('chkPromDeduct').checked;
+      const syncFin = document.getElementById('chkPromFin').checked;
+
+      if (!name || !totalQty || totalQty <= 0 || isNaN(totalPaid) || totalPaid < 0) {
+        return showToast('Preencha nome, quantidade comprada e valor pago.');
+      }
+
+      const lotId = uid();
+      const stockItemId = uid();
+      const unitPrice = totalPaid / totalQty;
+      const regularUnitPrice = regularTotalPaid / totalQty;
+      const deductedQty = deduct ? Math.min(totalQty, usedQty) : 0;
+      const remainingQty = Math.max(0, Number((totalQty - deductedQty).toFixed(4)));
+
+      const newStockItem = {
+        id: stockItemId,
+        name,
+        category,
+        unitType,
+        colorLot,
+        minStock: 0,
+        supplierUrl,
+        photo: '',
+        lots: [
+          {
+            id: lotId,
+            date,
+            initialQty: totalQty,
+            remainingQty,
+            totalPaid,
+            unitPrice,
+            regularTotalPaid,
+            regularUnitPrice,
+            note: `Enviado da peça: ${project.name}`,
+            createdAt: Date.now()
+          }
+        ],
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      };
+
+      await saveInventoryItem(newStockItem, false);
+
+      // Atualiza o material na peça para ficar vinculado ao novo item do estoque
+      mat.name = colorLot ? `${name} (${colorLot})` : name;
+      mat.category = category;
+      mat.stockItemId = stockItemId;
+      mat.unitPrice = unitPrice;
+      mat.regularUnitPrice = regularUnitPrice;
+      mat.totalCost = usedQty * unitPrice;
+      mat.quoteCost = usedQty * regularUnitPrice;
+      mat.deductedFromStock = deduct && deductedQty > 0;
+      mat.allocations = mat.deductedFromStock
+        ? [{ lotId, qty: deductedQty, unitPrice, regularUnitPrice }]
+        : [];
+
+      if (syncFin && totalPaid > 0) {
+        const existingTx = mat.financeTxId ? state.transactions.find((t) => t.id === mat.financeTxId) : null;
+        if (existingTx) {
+          existingTx.amount = totalPaid;
+          existingTx.date = date;
+          existingTx.description = `Compra: ${name} (${formatQty(totalQty, unitType)})`;
+          existingTx.category = category;
+          existingTx.paymentMethod = method;
+          existingTx.stockItemId = stockItemId;
+          existingTx.lotId = lotId;
+          await saveTransaction(existingTx, false);
+        } else {
+          const txId = uid();
+          await saveTransaction({
+            id: txId,
+            type: 'compra_estoque',
+            date,
+            amount: totalPaid,
+            description: `Compra: ${name} (${formatQty(totalQty, unitType)})`,
+            category,
+            paymentMethod: method,
+            stockItemId,
+            lotId,
+            createdAt: Date.now()
+          }, false);
+          mat.financeTxId = txId;
+        }
+      }
+
+      await saveProject(project);
+      closeModal();
+      renderMaterialsTab();
+      renderPricingTab();
+      showToast('Material levado para o Estoque com sucesso!');
+    };
   }
 
   async function applyReplacementPricesToProject() {
@@ -3614,23 +4370,67 @@
       const mode = document.getElementById('matMode').value;
       document.getElementById('matWeightFields').classList.toggle('hidden', mode !== 'weight');
       document.getElementById('matUnitFields').classList.toggle('hidden', mode !== 'unit');
+      updateManualFinHint();
     });
+    ['matPackWeight', 'matPackPrice', 'matUsedGrams', 'matQty', 'matUnitPrice'].forEach((id) => {
+      document.getElementById(id).addEventListener('input', updateManualFinHint);
+    });
+    ['chkManualLaunchFin', 'chkManualSaveStock'].forEach((id) => {
+      document.getElementById(id).addEventListener('change', updateManualFinHint);
+    });
+
     document.getElementById('btnAddManualMaterial').addEventListener('click', addManualMaterialToProject);
 
+    document.getElementById('pendingDeductBanner').addEventListener('click', async (e) => {
+      if (!e.target.closest('[data-deduct-all-pending]')) return;
+      const p = getCurrentProject();
+      if (p) await deductAllPendingMaterials(p);
+    });
+
     document.getElementById('materialsList').addEventListener('click', async (e) => {
-      const btn = e.target.closest('[data-del-mat]');
-      if (!btn) return;
       const p = getCurrentProject();
       if (!p) return;
+
+      const deductBtn = e.target.closest('[data-deduct-mat]');
+      if (deductBtn) {
+        const mat = (p.materials || []).find((m) => m.id === deductBtn.dataset.deductMat);
+        if (mat) await deductSingleMaterial(p, mat);
+        return;
+      }
+
+      const promoteBtn = e.target.closest('[data-promote-mat]');
+      if (promoteBtn) {
+        const mat = (p.materials || []).find((m) => m.id === promoteBtn.dataset.promoteMat);
+        if (mat) openPromoteMaterialToStockModal(p, mat);
+        return;
+      }
+
+      const finBtn = e.target.closest('[data-fin-mat]');
+      if (finBtn) {
+        const mat = (p.materials || []).find((m) => m.id === finBtn.dataset.finMat);
+        if (mat) await launchExistingAvulsoToFinance(p, mat);
+        return;
+      }
+
+      const btn = e.target.closest('[data-del-mat]');
+      if (!btn) return;
       const mat = (p.materials || []).find((m) => m.id === btn.dataset.delMat);
       if (!mat) return;
 
       const restored = await restoreStockFromMaterial(mat);
+      let removedFin = false;
+      if (!mat.stockItemId && mat.financeTxId) {
+        await dbDelete('transactions', mat.financeTxId);
+        state.transactions = state.transactions.filter((t) => t.id !== mat.financeTxId);
+        removedFin = true;
+      }
       p.materials = (p.materials || []).filter((m) => m.id !== mat.id);
       await saveProject(p);
       renderMaterialsTab();
       renderPricingTab();
-      showToast(restored ? 'Material removido e devolvido ao estoque!' : 'Material removido.');
+      if (restored) showToast('Material removido e devolvido ao estoque!');
+      else if (removedFin) showToast('Material removido da peça e do Financeiro!');
+      else showToast('Material removido.');
     });
 
     ['matReajusteAlert', 'priceReajusteAlert'].forEach((id) => {
@@ -3673,12 +4473,72 @@
       });
     });
 
+    // Desconto (%) <-> Valor final fechado (bidirecional)
+    document.getElementById('inpDiscountPercent').addEventListener('input', async (e) => {
+      const p = getCurrentProject();
+      if (!p) return;
+      const raw = e.target.value;
+      const val = Number(raw);
+      if (raw === '' || isNaN(val) || val <= 0) {
+        p.discountMode = '';
+        p.discountPercent = 0;
+        p.salePriceOverride = 0;
+      } else {
+        p.discountMode = 'percent';
+        p.discountPercent = Math.min(100, Math.max(0, val));
+        p.salePriceOverride = 0;
+      }
+      await saveProject(p, false);
+      syncPricingDiscountInputs(p, 'discount');
+      renderPricingHeroOnly();
+      const c = calculatePricing(p);
+      document.getElementById('balanceDueRow').innerHTML = c.depositPaid > 0
+        ? `Recebido: <strong style="color:var(--sage);">${formatBRL(c.depositPaid)}</strong> · Falta receber: <strong style="color:var(--primary-dark);">${formatBRL(c.balanceDue)}</strong>`
+        : `Nenhum pagamento registrado ainda · Falta receber: ${formatBRL(c.finalPrice)}`;
+      refreshQuotePreview();
+    });
+
+    document.getElementById('inpSalePriceOverride').addEventListener('input', async (e) => {
+      const p = getCurrentProject();
+      if (!p) return;
+      const raw = e.target.value;
+      const val = Number(raw);
+      if (raw === '' || isNaN(val) || val <= 0) {
+        p.discountMode = '';
+        p.salePriceOverride = 0;
+        p.discountPercent = 0;
+      } else {
+        p.discountMode = 'fixed';
+        p.salePriceOverride = val;
+        const cTmp = calculatePricing(p);
+        p.discountPercent = cTmp.effectiveDiscountPct > 0.05 ? Number(cTmp.effectiveDiscountPct.toFixed(1)) : 0;
+      }
+      await saveProject(p, false);
+      syncPricingDiscountInputs(p, 'override');
+      renderPricingHeroOnly();
+      const c = calculatePricing(p);
+      document.getElementById('balanceDueRow').innerHTML = c.depositPaid > 0
+        ? `Recebido: <strong style="color:var(--sage);">${formatBRL(c.depositPaid)}</strong> · Falta receber: <strong style="color:var(--primary-dark);">${formatBRL(c.balanceDue)}</strong>`
+        : `Nenhum pagamento registrado ainda · Falta receber: ${formatBRL(c.finalPrice)}`;
+      refreshQuotePreview();
+    });
+
+    document.getElementById('btnResetPriceOverride').addEventListener('click', async () => {
+      const p = getCurrentProject();
+      if (!p) return;
+      p.discountMode = '';
+      p.salePriceOverride = 0;
+      p.discountPercent = 0;
+      await saveProject(p, false);
+      renderPricingTab();
+      showToast('Voltando ao preço sugerido.');
+    });
+
     // Auto-salvamento dos campos da Peça
     const fieldBindings = [
       ['inpHourlyRate', 'hourlyRate', Number],
       ['inpOverhead', 'overheadPercent', Number],
       ['inpProfitMargin', 'profitMargin', Number],
-      ['inpSalePriceOverride', 'salePriceOverride', Number],
       ['specName', 'name', String],
       ['specStatus', 'status', String],
       ['specDueDate', 'dueDate', String],
@@ -3702,12 +4562,26 @@
       el.addEventListener(evt, async () => {
         const p = getCurrentProject();
         if (!p) return;
+        const prevVal = p[prop];
         p[prop] = caster === Number ? (Number(el.value) || 0) : el.value;
         if (prop === 'name') {
           document.getElementById('topTitle').textContent = p.name || 'Sem nome';
         }
         await saveProject(p, false);
-        if (['hourlyRate', 'overheadPercent', 'profitMargin', 'salePriceOverride'].includes(prop)) {
+
+        if (prop === 'status') {
+          const movedToProd = (prevVal === 'Em orçamento' || prevVal === 'Aguardando material') &&
+            (p.status === 'Em produção' || p.status === 'Acabamento');
+          const pending = getPendingStockMaterials(p);
+          if (movedToProd && pending.length > 0) {
+            if (confirm(`Orçamento aprovado! Esta peça tem ${pending.length} material(is) do estoque ainda sem baixa. Deseja descontar do estoque agora (PEPS)?`)) {
+              await deductAllPendingMaterials(p);
+            }
+          }
+        }
+
+        if (['hourlyRate', 'overheadPercent', 'profitMargin'].includes(prop)) {
+          syncPricingDiscountInputs(p);
           renderPricingHeroOnly();
           refreshQuotePreview();
         }
@@ -3718,16 +4592,32 @@
     document.getElementById('btnRecordPayment').addEventListener('click', openRecordPaymentModal);
     document.getElementById('projectPaymentsList').addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-del-proj-tx]');
-      if (!btn || !confirm('Remover este pagamento do histórico e do Financeiro?')) return;
+      if (!btn) return;
+      const tx = state.transactions.find((t) => t.id === btn.dataset.delProjTx);
+      const isCredit = Boolean(tx && tx.type === 'credito_usado');
+      const confirmMsg = isCredit
+        ? 'Remover este abatimento e devolver o saldo de crédito para a ficha da cliente?'
+        : 'Remover este pagamento do histórico e do Financeiro?';
+      if (!confirm(confirmMsg)) return;
+
       const p = getCurrentProject();
       await dbDelete('transactions', btn.dataset.delProjTx);
       state.transactions = state.transactions.filter((t) => t.id !== btn.dataset.delProjTx);
+
+      if (isCredit && tx.clientId) {
+        const cli = getClientById(tx.clientId);
+        if (cli) {
+          cli.creditBalance = Number(((Number(cli.creditBalance) || 0) + (Number(tx.amount) || 0)).toFixed(2));
+          await saveClient(cli, false);
+        }
+      }
+
       if (p) {
         p.depositPaid = getProjectPaidTotal(p);
         await saveProject(p);
       }
       renderPricingTab();
-      showToast('Pagamento removido.');
+      showToast(isCredit ? 'Abatimento removido e crédito devolvido à cliente!' : 'Pagamento removido.');
     });
 
     // Mensagens Padrão
@@ -3847,8 +4737,10 @@
       copy.activeSessionStart = null;
       copy.depositPaid = 0;
       copy.salePriceOverride = 0;
+      copy.discountPercent = 0;
+      copy.discountMode = '';
       copy.rowCounter = 0;
-      copy.materials = (copy.materials || []).map((m) => ({ ...m, id: uid(), deductedFromStock: false, allocations: [] }));
+      copy.materials = (copy.materials || []).map((m) => ({ ...m, id: uid(), deductedFromStock: false, allocations: [], financeTxId: '' }));
       copy.createdAt = Date.now();
       copy.updatedAt = Date.now();
       await saveProject(copy);
@@ -3959,10 +4851,25 @@
     });
     document.getElementById('finTxList').addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-del-tx]');
-      if (!btn || !confirm('Excluir este lançamento financeiro?')) return;
+      if (!btn) return;
       const tx = state.transactions.find((t) => t.id === btn.dataset.delTx);
+      const isCredit = Boolean(tx && tx.type === 'credito_usado');
+      const msg = isCredit
+        ? 'Excluir este abatimento e devolver o crédito para a ficha da cliente?'
+        : 'Excluir este lançamento financeiro?';
+      if (!confirm(msg)) return;
+
       await dbDelete('transactions', btn.dataset.delTx);
       state.transactions = state.transactions.filter((t) => t.id !== btn.dataset.delTx);
+
+      if (isCredit && tx.clientId) {
+        const cli = getClientById(tx.clientId);
+        if (cli) {
+          cli.creditBalance = Number(((Number(cli.creditBalance) || 0) + (Number(tx.amount) || 0)).toFixed(2));
+          await saveClient(cli, false);
+        }
+      }
+
       if (tx && tx.projectId) {
         const proj = state.projects.find((p) => p.id === tx.projectId);
         if (proj) {
@@ -3972,7 +4879,7 @@
       }
       await markDataChanged();
       renderFinanceView();
-      showToast('Lançamento excluído.');
+      showToast(isCredit ? 'Abatimento excluído e crédito devolvido à cliente!' : 'Lançamento excluído.');
     });
 
     // Ajustes, Categorias Personalizadas, Modelos & Backup
