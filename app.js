@@ -2808,21 +2808,28 @@
 
       ${!isEdit ? `
         <div style="border-top:1px solid var(--border); padding-top:12px; margin-top:4px;">
-          <div class="item-title" style="margin-bottom:8px;">Compra Inicial (Lote #1)</div>
+          <div class="item-title" style="margin-bottom:4px;">Compra Inicial (Lote #1)</div>
+          <div class="item-sub" style="margin-bottom:9px;">
+            Informe o peso/qtd e valor do <strong>rolo ou pacote inteiro</strong>. Se já estiver aberto, informe quanto ainda tem agora que o app calcula o valor proporcional sozinho.
+          </div>
           <div class="form-grid">
-            <div class="form-group full">
-              <label for="stkInitQty">Qtd comprada (g ou un) *</label>
-              <input id="stkInitQty" type="number" step="0.1" min="0" placeholder="Ex: 1000 ou 100" />
+            <div class="form-group">
+              <label for="stkInitQty" id="lblStkInitQty">Peso do rolo fechado (g) *</label>
+              <input id="stkInitQty" type="number" step="0.1" min="0.1" placeholder="Ex: 500" />
             </div>
             <div class="form-group">
-              <label for="stkInitPaid">Valor pago (R$) *</label>
-              <input id="stkInitPaid" type="number" step="0.01" min="0" placeholder="Ex: 100.00" />
+              <label for="stkInitRemaining" id="lblStkInitRem">Quanto ainda tem agora (opcional)</label>
+              <input id="stkInitRemaining" type="number" step="0.1" min="0" placeholder="Vazio = inteiro" />
             </div>
             <div class="form-group">
-              <label for="stkInitRegular">Valor comum / sem promo (opcional)</label>
-              <input id="stkInitRegular" type="number" step="0.01" min="0" placeholder="Ex: 145.00" />
+              <label for="stkInitPaid">Valor pago no inteiro (R$) *</label>
+              <input id="stkInitPaid" type="number" step="0.01" min="0" placeholder="Ex: 16.00" />
             </div>
-            <div class="form-group full" id="stkInitPromoHint" style="margin-top:-6px; margin-bottom:8px; font-size:0.79rem; color:var(--purple);"></div>
+            <div class="form-group">
+              <label for="stkInitRegular">Valor comum do inteiro (opcional)</label>
+              <input id="stkInitRegular" type="number" step="0.01" min="0" placeholder="Ex: 19.00" />
+            </div>
+            <div class="form-group full hidden" id="stkInitPromoHint" style="background:var(--surface-soft); border-radius:10px; padding:9px 10px; margin-top:-4px; margin-bottom:10px; font-size:0.8rem;"></div>
             <div class="form-group full" style="margin-bottom:0;">
               <div class="form-grid stack-xs">
                 <div class="form-group">
@@ -2844,6 +2851,7 @@
             <input id="chkStkLaunchFin" type="checkbox" checked />
             <span>Lançar o valor pago automaticamente no Financeiro</span>
           </label>
+          <div id="stkFinAutoNote" class="item-sub hidden" style="margin-top:-6px; margin-bottom:6px; color:var(--amber);"></div>
         </div>
       ` : ''}
 
@@ -2857,20 +2865,91 @@
     document.getElementById('btnCancelStk').onclick = closeModal;
 
     if (!isEdit) {
-      const updatePromoHint = () => {
-        const paid = Number(document.getElementById('stkInitPaid').value);
-        const reg = Number(document.getElementById('stkInitRegular').value);
-        const hintEl = document.getElementById('stkInitPromoHint');
-        if (reg > paid && paid > 0) {
-          const save = reg - paid;
-          const pct = (save / reg) * 100;
-          hintEl.innerHTML = `🏷️ <strong>Promoção:</strong> economia de ${formatBRL(save)} (${pct.toFixed(0)}%). Orçamento usará ${formatBRL(reg)}; seu custo real e financeiro usarão ${formatBRL(paid)}.`;
-        } else {
-          hintEl.textContent = '';
-        }
+      let userTouchedFin = false;
+      const chkFin = document.getElementById('chkStkLaunchFin');
+      const finNote = document.getElementById('stkFinAutoNote');
+
+      const updateUnitLabels = () => {
+        const u = document.getElementById('stkUnitType').value;
+        document.getElementById('lblStkInitQty').textContent = u === 'g'
+          ? 'Peso do rolo fechado (g) *'
+          : 'Qtd do pacote fechado (un) *';
+        document.getElementById('lblStkInitRem').textContent = u === 'g'
+          ? 'Quanto ainda tem agora (g — opcional)'
+          : 'Qtd ainda disponível (un — opcional)';
+        document.getElementById('stkInitQty').placeholder = u === 'g' ? 'Ex: 500' : 'Ex: 100';
       };
-      document.getElementById('stkInitPaid').oninput = updatePromoHint;
-      document.getElementById('stkInitRegular').oninput = updatePromoHint;
+
+      const updateInitPreview = () => {
+        const u = document.getElementById('stkUnitType').value;
+        const fullQty = Number(document.getElementById('stkInitQty').value);
+        const remRaw = document.getElementById('stkInitRemaining').value.trim();
+        const hasRem = remRaw !== '';
+        const remQty = hasRem ? Number(remRaw) : fullQty;
+        const paid = Number(document.getElementById('stkInitPaid').value);
+        const regInput = Number(document.getElementById('stkInitRegular').value);
+        const regTotal = regInput > 0 ? regInput : paid;
+        const hintEl = document.getElementById('stkInitPromoHint');
+
+        const isPartial = hasRem && !isNaN(remQty) && fullQty > 0 && remQty < fullQty;
+        if (!userTouchedFin) {
+          if (isPartial) {
+            chkFin.checked = false;
+            finNote.textContent = 'Desmarcado automaticamente porque o rolo/pacote já estava aberto — marque se quiser lançar o valor pago no Financeiro.';
+            finNote.classList.remove('hidden');
+          } else {
+            chkFin.checked = true;
+            finNote.classList.add('hidden');
+            finNote.textContent = '';
+          }
+        }
+
+        if (!fullQty || fullQty <= 0 || isNaN(paid) || paid < 0 || document.getElementById('stkInitPaid').value.trim() === '') {
+          hintEl.classList.add('hidden');
+          hintEl.innerHTML = '';
+          return;
+        }
+
+        const unitP = paid / fullQty;
+        const regUnitP = regTotal / fullQty;
+        const lines = [];
+
+        if (hasRem && (isNaN(remQty) || remQty < 0 || remQty > fullQty)) {
+          lines.push(`<span style="color:var(--danger);font-weight:700;">⚠️ A quantidade atual deve estar entre 0 e ${formatQty(fullQty, u)}.</span>`);
+        } else if (isPartial) {
+          const propPaid = remQty * unitP;
+          const propReg = remQty * regUnitP;
+          let propLine = `⚖️ <strong>Saldo restante (${formatQty(remQty, u)}):</strong> vale <strong>${formatBRL(propPaid)}</strong> pago`;
+          if (regTotal > paid + 0.009) {
+            propLine += ` · <strong style="color:var(--purple);">${formatBRL(propReg)}</strong> no orçamento`;
+          }
+          lines.push(propLine);
+        }
+
+        let unitLine = `Custo calculado: <strong>${formatUnitCost(unitP, u)}</strong>`;
+        if (regTotal > paid + 0.009) {
+          const save = regTotal - paid;
+          const pct = (save / regTotal) * 100;
+          unitLine += ` · Orçamento: <strong style="color:var(--purple);">${formatUnitCost(regUnitP, u)}</strong> (🏷️ promo −${pct.toFixed(0)}%)`;
+        }
+        lines.push(unitLine);
+
+        hintEl.innerHTML = lines.join('<br />');
+        hintEl.classList.remove('hidden');
+      };
+
+      chkFin.onchange = () => {
+        userTouchedFin = true;
+        finNote.classList.add('hidden');
+      };
+      document.getElementById('stkUnitType').onchange = () => {
+        updateUnitLabels();
+        updateInitPreview();
+      };
+      ['stkInitQty', 'stkInitRemaining', 'stkInitPaid', 'stkInitRegular'].forEach((id) => {
+        document.getElementById(id).oninput = updateInitPreview;
+      });
+      updateUnitLabels();
     }
 
     document.getElementById('stkPhotoFile').onchange = async (e) => {
@@ -2926,6 +3005,8 @@
         showToast('Produto atualizado!');
       } else {
         const initQty = Number(document.getElementById('stkInitQty').value);
+        const remRaw = document.getElementById('stkInitRemaining').value.trim();
+        const remQty = remRaw === '' ? initQty : Number(remRaw);
         const initPaid = Number(document.getElementById('stkInitPaid').value);
         const initRegInput = Number(document.getElementById('stkInitRegular').value);
         const initRegular = initRegInput > 0 ? initRegInput : initPaid;
@@ -2933,14 +3014,22 @@
         const method = document.getElementById('stkInitMethod').value;
         const launchFin = document.getElementById('chkStkLaunchFin').checked;
 
-        if (!initQty || initQty <= 0 || isNaN(initPaid) || initPaid < 0) {
-          return showToast('Informe a quantidade comprada e o valor pago.');
+        if (!initQty || initQty <= 0 || isNaN(initPaid) || initPaid < 0 || document.getElementById('stkInitPaid').value.trim() === '') {
+          return showToast('Informe a quantidade do rolo/pacote inteiro e o valor pago.');
+        }
+        if (isNaN(remQty) || remQty < 0 || remQty > initQty) {
+          return showToast(`A quantidade disponível agora deve estar entre 0 e ${formatQty(initQty, unitType)}.`);
         }
 
         const lotId = uid();
         const itemId = uid();
         const unitPrice = initPaid / initQty;
         const regularUnitPrice = initRegular / initQty;
+        const isPartial = remQty < initQty - 0.0001;
+        const noteTags = [];
+        if (initRegular > initPaid + 0.009) noteTags.push('Promoção');
+        if (isPartial) noteTags.push('Já aberto');
+        const lotNote = noteTags.length > 0 ? `Compra inicial (${noteTags.join(' · ')})` : 'Compra inicial';
 
         const newItem = {
           id: itemId,
@@ -2956,12 +3045,12 @@
               id: lotId,
               date: initDate,
               initialQty: initQty,
-              remainingQty: initQty,
+              remainingQty: Number(remQty.toFixed(4)),
               totalPaid: initPaid,
               unitPrice,
               regularTotalPaid: initRegular,
               regularUnitPrice,
-              note: initRegular > initPaid ? 'Compra inicial (Promoção)' : 'Compra inicial',
+              note: lotNote,
               createdAt: Date.now()
             }
           ],
@@ -2988,30 +3077,38 @@
 
         closeModal();
         renderStockView();
-        showToast('Produto salvo no estoque!');
+        showToast(isPartial
+          ? `Produto salvo com saldo de ${formatQty(remQty, unitType)}!`
+          : 'Produto salvo no estoque!');
       }
     };
   }
 
   function openRestockModal(item) {
     const stats = getStockStats(item);
+    const isG = item.unitType === 'g';
+
     openModal(`
       <h3 style="margin:0 0 6px;">Repor Estoque — ${escapeHtml(item.name)}</h3>
       <p class="item-sub" style="margin:0 0 12px;">
         Saldo atual: <strong>${formatQty(stats.totalRemaining, item.unitType)}</strong> · Último valor comum: <strong>${formatUnitCost(stats.latestRegularUnitPrice, item.unitType)}</strong>
       </p>
       <div class="form-grid">
-        <div class="form-group full">
-          <label for="reQty">Qtd comprada (${item.unitType}) *</label>
-          <input id="reQty" type="number" step="0.1" min="0.1" placeholder="${item.unitType === 'g' ? '1000' : '100'}" autofocus />
+        <div class="form-group">
+          <label for="reQty">${isG ? 'Peso do rolo fechado (g) *' : 'Qtd pacote fechado (un) *'}</label>
+          <input id="reQty" type="number" step="0.1" min="0.1" placeholder="${isG ? '500' : '100'}" autofocus />
         </div>
         <div class="form-group">
-          <label for="rePaid">Valor pago (R$) *</label>
-          <input id="rePaid" type="number" step="0.01" min="0" placeholder="100.00" />
+          <label for="reRemaining">${isG ? 'Ainda tem agora (g — opc.)' : 'Disponível agora (un — opc.)'}</label>
+          <input id="reRemaining" type="number" step="0.1" min="0" placeholder="Vazio = inteiro" />
         </div>
         <div class="form-group">
-          <label for="reRegular">Valor comum / sem promo (opcional)</label>
-          <input id="reRegular" type="number" step="0.01" min="0" placeholder="145.00" />
+          <label for="rePaid">Valor pago no inteiro (R$) *</label>
+          <input id="rePaid" type="number" step="0.01" min="0" placeholder="16.00" />
+        </div>
+        <div class="form-group">
+          <label for="reRegular">Valor comum do inteiro (opc.)</label>
+          <input id="reRegular" type="number" step="0.01" min="0" placeholder="19.00" />
         </div>
         <div class="form-group full" style="margin-bottom:0;">
           <div class="form-grid stack-xs">
@@ -3034,27 +3131,62 @@
           <input id="reNote" type="text" placeholder="Ex: Promoção Shopee / Cupom" />
         </div>
       </div>
-      <div id="rePriceDiffHint" class="item-sub" style="margin-bottom:8px;"></div>
+      <div id="rePriceDiffHint" class="item-sub hidden" style="background:var(--surface-soft); border-radius:10px; padding:9px 10px; margin-bottom:10px;"></div>
       <label class="checkbox-row">
         <input id="chkReFin" type="checkbox" checked />
         <span>Lançar o valor pago automaticamente no Financeiro</span>
       </label>
+      <div id="reFinAutoNote" class="item-sub hidden" style="margin-top:-6px; margin-bottom:6px; color:var(--amber);"></div>
       <div style="display:flex; gap:8px; margin-top:10px;">
         <button id="btnCancelRe" class="btn btn-secondary" style="flex:1;">Cancelar</button>
         <button id="btnSaveRe" class="btn btn-sage" style="flex:1;">Registrar Reposição</button>
       </div>
     `);
 
+    let userTouchedReFin = false;
+    const chkReFin = document.getElementById('chkReFin');
+    const reFinNote = document.getElementById('reFinAutoNote');
+
     const updateHint = () => {
       const q = Number(document.getElementById('reQty').value);
+      const remRaw = document.getElementById('reRemaining').value.trim();
+      const hasRem = remRaw !== '';
+      const remQty = hasRem ? Number(remRaw) : q;
       const p = Number(document.getElementById('rePaid').value);
       const regInput = Number(document.getElementById('reRegular').value);
       const regTotal = regInput > 0 ? regInput : p;
       const hint = document.getElementById('rePriceDiffHint');
-      if (q > 0 && p >= 0) {
+
+      const isPartial = hasRem && !isNaN(remQty) && q > 0 && remQty < q;
+      if (!userTouchedReFin) {
+        if (isPartial) {
+          chkReFin.checked = false;
+          reFinNote.textContent = 'Desmarcado automaticamente porque o lote já estava aberto — marque se quiser lançar o valor pago no Financeiro.';
+          reFinNote.classList.remove('hidden');
+        } else {
+          chkReFin.checked = true;
+          reFinNote.classList.add('hidden');
+          reFinNote.textContent = '';
+        }
+      }
+
+      if (q > 0 && p >= 0 && document.getElementById('rePaid').value.trim() !== '') {
+        const newUnit = p / q;
         const newRegUnit = regTotal / q;
+        const lines = [];
+
+        if (hasRem && (isNaN(remQty) || remQty < 0 || remQty > q)) {
+          lines.push(`<span style="color:var(--danger);font-weight:700;">⚠️ A quantidade disponível deve estar entre 0 e ${formatQty(q, item.unitType)}.</span>`);
+        } else if (isPartial) {
+          let propLine = `⚖️ <strong>Saldo restante (${formatQty(remQty, item.unitType)}):</strong> vale <strong>${formatBRL(remQty * newUnit)}</strong> pago`;
+          if (regTotal > p + 0.009) {
+            propLine += ` · <strong style="color:var(--purple);">${formatBRL(remQty * newRegUnit)}</strong> no orçamento`;
+          }
+          lines.push(propLine);
+        }
+
         let msg = `Custo orçamento: <strong>${formatUnitCost(newRegUnit, item.unitType)}</strong>`;
-        if (regTotal > p && p > 0) {
+        if (regTotal > p + 0.009 && p > 0) {
           msg += ` · <span style="color:var(--purple);font-weight:700;">🏷️ Promoção: economia ${formatBRL(regTotal - p)}</span>`;
         }
         if (stats.latestRegularUnitPrice > 0) {
@@ -3065,29 +3197,51 @@
               : ` · <span style="color:var(--sage);font-weight:700;">▼ Caiu ${Math.abs(pct).toFixed(1)}%</span>`;
           }
         }
-        hint.innerHTML = msg;
+        lines.push(msg);
+
+        hint.innerHTML = lines.join('<br />');
+        hint.classList.remove('hidden');
       } else {
-        hint.textContent = '';
+        hint.classList.add('hidden');
+        hint.innerHTML = '';
       }
     };
 
-    document.getElementById('reQty').oninput = updateHint;
-    document.getElementById('rePaid').oninput = updateHint;
-    document.getElementById('reRegular').oninput = updateHint;
+    chkReFin.onchange = () => {
+      userTouchedReFin = true;
+      reFinNote.classList.add('hidden');
+    };
+    ['reQty', 'reRemaining', 'rePaid', 'reRegular'].forEach((id) => {
+      document.getElementById(id).oninput = updateHint;
+    });
     document.getElementById('btnCancelRe').onclick = closeModal;
 
     document.getElementById('btnSaveRe').onclick = async () => {
       const qty = Number(document.getElementById('reQty').value);
+      const remRaw = document.getElementById('reRemaining').value.trim();
+      const remQty = remRaw === '' ? qty : Number(remRaw);
       const totalPaid = Number(document.getElementById('rePaid').value);
       const regInput = Number(document.getElementById('reRegular').value);
       const regularTotalPaid = regInput > 0 ? regInput : totalPaid;
       const date = document.getElementById('reDate').value || todayISO();
       const method = document.getElementById('reMethod').value;
-      const note = document.getElementById('reNote').value.trim() || (regularTotalPaid > totalPaid ? 'Reposição (Promoção)' : 'Reposição');
+      const customNote = document.getElementById('reNote').value.trim();
       const launchFin = document.getElementById('chkReFin').checked;
 
-      if (!qty || qty <= 0 || isNaN(totalPaid) || totalPaid < 0) {
-        return showToast('Preencha quantidade e valor pago.');
+      if (!qty || qty <= 0 || isNaN(totalPaid) || totalPaid < 0 || document.getElementById('rePaid').value.trim() === '') {
+        return showToast('Preencha quantidade do inteiro e valor pago.');
+      }
+      if (isNaN(remQty) || remQty < 0 || remQty > qty) {
+        return showToast(`A quantidade disponível agora deve estar entre 0 e ${formatQty(qty, item.unitType)}.`);
+      }
+
+      const isPartial = remQty < qty - 0.0001;
+      let note = customNote;
+      if (!note) {
+        const tags = [];
+        if (regularTotalPaid > totalPaid + 0.009) tags.push('Promoção');
+        if (isPartial) tags.push('Já aberto');
+        note = tags.length > 0 ? `Reposição (${tags.join(' · ')})` : 'Reposição';
       }
 
       const lotId = uid();
@@ -3096,7 +3250,7 @@
         id: lotId,
         date,
         initialQty: qty,
-        remainingQty: qty,
+        remainingQty: Number(remQty.toFixed(4)),
         totalPaid,
         unitPrice: totalPaid / qty,
         regularTotalPaid,
@@ -3124,7 +3278,9 @@
 
       closeModal();
       renderStockView();
-      showToast('Reposição registrada!');
+      showToast(isPartial
+        ? `Reposição registrada com saldo de ${formatQty(remQty, item.unitType)}!`
+        : 'Reposição registrada!');
     };
   }
 
@@ -3133,7 +3289,7 @@
     openModal(`
       <h3 style="margin:0 0 4px;">Histórico de Compras (Lotes PEPS)</h3>
       <p class="item-sub" style="margin:0 0 12px;">
-        <strong>${escapeHtml(item.name)}</strong> · Saldo total: ${formatQty(stats.totalRemaining, item.unitType)}
+        <strong>${escapeHtml(item.name)}</strong> · Saldo total: ${formatQty(stats.totalRemaining, item.unitType)} (${formatBRL(stats.stockValue)})
       </p>
       <div>
         ${stats.lotsDesc.length === 0 ? '<div class="item-sub">Nenhum lote cadastrado.</div>' : stats.lotsDesc.map((lot) => {
@@ -3141,19 +3297,21 @@
           const regU = getLotRegularUnitPrice(lot);
           const regTotal = Number(lot.regularTotalPaid) > 0 ? Number(lot.regularTotalPaid) : Number(lot.totalPaid);
           const isPromo = regTotal > Number(lot.totalPaid) + 0.04;
+          const remValPaid = Math.max(0, Number(lot.remainingQty) || 0) * (Number(lot.unitPrice) || 0);
           return `
             <div class="item-row">
               <div class="item-info">
                 <div class="item-title">
                   ${formatDateBR(lot.date)} · Pago ${formatBRL(lot.totalPaid)}
-                  <span class="status-pill ${isEmpty ? 'out' : 'ok'}">${isEmpty ? 'Esgotado' : `Resta ${formatQty(lot.remainingQty, item.unitType)}`}</span>
+                  <span class="status-pill ${isEmpty ? 'out' : 'ok'}">${isEmpty ? 'Esgotado' : `Resta ${formatQty(lot.remainingQty, item.unitType)} (${formatBRL(remValPaid)})`}</span>
                   ${isPromo ? '<span class="status-pill promo">🏷️ Promo</span>' : ''}
                 </div>
                 <div class="item-sub">
-                  Comprou ${formatQty(lot.initialQty, item.unitType)} (${formatUnitCost(lot.unitPrice, item.unitType)})${isPromo ? ` · Comum: ${formatBRL(regTotal)} (${formatUnitCost(regU, item.unitType)})` : ''} · ${escapeHtml(lot.note || '')}
+                  Inteiro: ${formatQty(lot.initialQty, item.unitType)} (${formatUnitCost(lot.unitPrice, item.unitType)})${isPromo ? ` · Comum: ${formatBRL(regTotal)} (${formatUnitCost(regU, item.unitType)})` : ''} · ${escapeHtml(lot.note || '')}
                 </div>
               </div>
               <div class="item-right">
+                <button class="btn btn-secondary btn-xs" data-adj-lot="${escapeHtml(lot.id)}" title="Ajustar saldo restante na balança">⚖️</button>
                 <button class="btn btn-danger btn-xs" data-del-lot="${escapeHtml(lot.id)}" title="Excluir lote">✕</button>
               </div>
             </div>
@@ -3171,6 +3329,27 @@
       closeModal();
       openRestockModal(item);
     };
+    document.querySelectorAll('[data-adj-lot]').forEach((btn) => {
+      btn.onclick = async () => {
+        const lot = (item.lots || []).find((l) => l.id === btn.dataset.adjLot);
+        if (!lot) return;
+        const label = item.unitType === 'g' ? 'gramas restantes na balança' : 'unidades restantes';
+        const ans = prompt(
+          `Informe a quantidade de ${label} para este lote (máximo ${lot.initialQty} ${item.unitType}):`,
+          String(lot.remainingQty)
+        );
+        if (ans === null) return;
+        const val = Number(ans.replace(',', '.'));
+        if (isNaN(val) || val < 0 || val > Number(lot.initialQty)) {
+          return showToast(`Informe um número entre 0 e ${lot.initialQty}.`);
+        }
+        lot.remainingQty = Number(val.toFixed(4));
+        await saveInventoryItem(item);
+        renderStockView();
+        openLotsHistoryModal(item);
+        showToast('Saldo do lote atualizado!');
+      };
+    });
     document.querySelectorAll('[data-del-lot]').forEach((btn) => {
       btn.onclick = async () => {
         if (!confirm('Remover este lote do histórico?')) return;
