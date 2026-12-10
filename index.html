@@ -1115,7 +1115,7 @@
               <input id="inpHourlyRate" type="number" step="0.5" min="0" />
             </div>
             <div class="form-group">
-              <label for="inpOverhead">Custos fixos / Taxas (%)</label>
+              <label for="inpOverhead">Custos fixos (%)</label>
               <input id="inpOverhead" type="number" step="1" min="0" />
             </div>
             <div class="form-group">
@@ -1123,6 +1123,10 @@
               <input id="inpProfitMargin" type="number" step="1" min="0" />
             </div>
             <div class="form-group">
+              <label for="inpSalesFee">Taxa cartão / loja (%)</label>
+              <input id="inpSalesFee" type="number" step="0.1" min="0" max="90" placeholder="0%" />
+            </div>
+            <div class="form-group full">
               <label for="inpDiscountPercent">Desconto sobre sugerido (%)</label>
               <input id="inpDiscountPercent" type="number" step="0.5" min="0" max="100" placeholder="0%" />
             </div>
@@ -1365,6 +1369,7 @@
       <div class="card">
         <div class="card-title">
           <span>Resultado &amp; Lucro Real das Vendas</span>
+          <span class="item-sub" id="finAccrualNote"></span>
         </div>
         <div class="kpi-grid-2" id="finProfitKpis" style="margin-bottom:0;"></div>
       </div>
@@ -1416,6 +1421,10 @@
             <input id="setProfitMargin" type="number" step="1" min="0" />
           </div>
           <div class="form-group">
+            <label for="setSalesFee">Taxa cartão / loja padrão (%)</label>
+            <input id="setSalesFee" type="number" step="0.1" min="0" max="90" placeholder="0" />
+          </div>
+          <div class="form-group full">
             <label for="setBackupDays">Lembrar backup a cada (dias)</label>
             <input id="setBackupDays" type="number" step="1" min="1" />
           </div>
@@ -1514,6 +1523,6 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./app.js?v=3.5"></script>
+  <script src="./app.js?v=3.6"></script>
 </body>
 </html>

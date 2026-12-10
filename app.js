@@ -179,6 +179,7 @@
     hourlyRate: 25,
     overheadPercent: 10,
     profitMargin: 30,
+    salesFeePercent: 0,
     pixKey: '',
     careDefault: 'Lavar à mão com sabão neutro e água fria. Não torcer, não usar alvejante e secar na horizontal à sombra.',
     backupReminderDays: 7,
@@ -603,7 +604,7 @@
   }
 
   async function restoreStockFromMaterial(material) {
-    if (!material || !material.deductedFromStock || !material.stockItemId || !Array.isArray(material.allocations)) {
+    if (!material || !material.stockItemId || !Array.isArray(material.allocations) || material.allocations.length === 0) {
       return false;
     }
     const item = state.inventory.find((i) => i.id === material.stockItemId);
@@ -667,10 +668,19 @@
       .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || (b.createdAt || 0) - (a.createdAt || 0));
   }
 
+  function isAdvanceTx(t) {
+    return t && t.type === 'venda' && (Boolean(t.isAdvance) || (t.category === 'Adiantamento Cliente' && !t.projectId));
+  }
+
+  function findLotFinanceTx(stockItemId, lotId) {
+    if (!stockItemId || !lotId) return null;
+    return state.transactions.find(
+      (t) => t.type === 'compra_estoque' && t.stockItemId === stockItemId && t.lotId === lotId
+    ) || null;
+  }
+
   function getProjectPaidTotal(project) {
-    const txPaid = getProjectPayments(project.id).reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
-    if (txPaid > 0) return txPaid;
-    return Number(project.depositPaid) || 0;
+    return getProjectPayments(project.id).reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
   }
 
   function calculatePricing(project) {
@@ -694,7 +704,11 @@
     const totalCost = subtotal + overheadCost;
     const profitPct = Number(project.profitMargin) || 0;
     const profitValue = totalCost * (profitPct / 100);
-    const suggestedPrice = totalCost + profitValue;
+    const priceBeforeFee = totalCost + profitValue;
+
+    // Taxa de venda/pagamento aplicada "por fora" sobre o preço final: Preço = Preço Base ÷ (1 − Taxa%)
+    const salesFeePct = Math.min(90, Math.max(0, Number(project.salesFeePercent) || 0));
+    const suggestedPrice = salesFeePct > 0 ? priceBeforeFee / (1 - salesFeePct / 100) : priceBeforeFee;
 
     const override = Number(project.salePriceOverride) || 0;
     const rawDiscountPct = Math.min(100, Math.max(0, Number(project.discountPercent) || 0));
@@ -710,11 +724,12 @@
       hasOverride = true;
     }
 
+    const salesFeeAmount = finalPrice * (salesFeePct / 100);
     const discountAmount = suggestedPrice - finalPrice; // > 0 desconto, < 0 acréscimo
     const effectiveDiscountPct = suggestedPrice > 0.001 ? ((suggestedPrice - finalPrice) / suggestedPrice) * 100 : 0;
 
-    // Lucro real total = o que sobra após descontar custo real pago dos materiais, mão de obra e custos fixos
-    const realProfitTotal = finalPrice - realMaterialsCost - laborCost - overheadCost;
+    // Lucro real total = o que sobra após taxa de venda, custo real pago dos materiais, mão de obra e custos fixos
+    const realProfitTotal = finalPrice - salesFeeAmount - realMaterialsCost - laborCost - overheadCost;
 
     const depositPaid = getProjectPaidTotal(project);
     const balanceDue = Math.max(0, finalPrice - depositPaid);
@@ -730,6 +745,9 @@
       overheadCost,
       totalCost,
       profitValue,
+      priceBeforeFee,
+      salesFeePct,
+      salesFeeAmount,
       realProfitTotal,
       suggestedPrice,
       finalPrice,
@@ -1221,6 +1239,7 @@
     document.getElementById('inpHourlyRate').value = p.hourlyRate ?? state.settings.hourlyRate;
     document.getElementById('inpOverhead').value = p.overheadPercent ?? state.settings.overheadPercent;
     document.getElementById('inpProfitMargin').value = p.profitMargin ?? state.settings.profitMargin;
+    document.getElementById('inpSalesFee').value = p.salesFeePercent ?? state.settings.salesFeePercent ?? 0;
     syncPricingDiscountInputs(p);
     renderPricingTab();
 
@@ -1308,6 +1327,7 @@
         </div>
         <div class="item-right">
           <strong>${formatDuration(s.durationMs)}</strong>
+          <button class="btn btn-secondary btn-xs" data-edit-session="${escapeHtml(s.id)}" title="Editar sessão">✏️</button>
           <button class="btn btn-danger btn-xs" data-del-session="${escapeHtml(s.id)}" title="Remover">✕</button>
         </div>
       </div>
@@ -1339,12 +1359,32 @@
     el.classList.remove('hidden');
   }
 
+  function getMaterialQty(mat) {
+    return mat.mode === 'weight' ? (Number(mat.usedWeightGrams ?? mat.qty) || 0) : (Number(mat.qty) || 0);
+  }
+
+  function getMaterialDeductedQty(mat) {
+    if (!mat || !mat.stockItemId) return 0;
+    if (Array.isArray(mat.allocations) && mat.allocations.length > 0) {
+      return mat.allocations.reduce((s, a) => s + (Number(a.qty) || 0), 0);
+    }
+    return mat.deductedFromStock ? getMaterialQty(mat) : 0;
+  }
+
+  function getMaterialShortfallQty(mat) {
+    if (!mat || !mat.stockItemId) return 0;
+    const total = getMaterialQty(mat);
+    const deducted = getMaterialDeductedQty(mat);
+    const rem = Math.max(0, Number((total - deducted).toFixed(4)));
+    return rem > 0.0001 ? rem : 0;
+  }
+
   function getPendingStockMaterials(project) {
-    return (project.materials || []).filter((m) => m.stockItemId && !m.deductedFromStock);
+    return (project.materials || []).filter((m) => m.stockItemId && getMaterialShortfallQty(m) > 0.0001);
   }
 
   function getDeductedStockMaterials(project) {
-    return (project.materials || []).filter((m) => m.stockItemId && m.deductedFromStock);
+    return (project.materials || []).filter((m) => m.stockItemId && getMaterialDeductedQty(m) > 0.0001);
   }
 
   function renderPendingDeductBanner(project) {
@@ -1476,11 +1516,21 @@
     }
 
     listEl.innerHTML = mats.map((m) => {
-      const qtyVal = m.mode === 'weight' ? (m.usedWeightGrams ?? m.qty) : m.qty;
+      const qtyVal = getMaterialQty(m);
+      const unitT = m.mode === 'weight' ? 'g' : 'un';
       let detail = m.mode === 'weight' ? `${qtyVal}g usados` : `${qtyVal} un`;
+      const deductedQty = getMaterialDeductedQty(m);
+      const shortfallQty = getMaterialShortfallQty(m);
+      const isPartial = Boolean(m.stockItemId && deductedQty > 0.0001 && shortfallQty > 0.0001);
 
       if (m.stockItemId) {
-        detail += m.deductedFromStock ? ' · Baixado do estoque (PEPS)' : ' · Estoque (sem baixa)';
+        if (isPartial) {
+          detail += ` · Parcial: baixado ${formatQty(deductedQty, unitT)}`;
+        } else if (shortfallQty <= 0.0001) {
+          detail += ' · Baixado do estoque (PEPS)';
+        } else {
+          detail += ' · Estoque (sem baixa)';
+        }
       } else {
         if (m.mode === 'weight' && m.totalWeightGrams) {
           detail += ` (novelo ${m.totalWeightGrams}g por ${formatBRL(m.unitPrice)})`;
@@ -1494,15 +1544,18 @@
       const quoteC = Number(m.quoteCost ?? m.totalCost) || 0;
       const diff = quoteC - realC;
       let extraLine = '';
+      if (isPartial) {
+        extraLine += `<div class="item-sub" style="color:var(--amber);font-weight:700;">⚠️ Falta baixar ${formatQty(shortfallQty, unitT)} do estoque</div>`;
+      }
       if (diff > 0.04) {
-        extraLine = `<div class="item-sub" style="color:var(--purple);font-weight:600;">🏷️ Promoção/Orçamento: pago ${formatBRL(realC)} · orçado ${formatBRL(quoteC)} (ganho extra +${formatBRL(diff)})</div>`;
+        extraLine += `<div class="item-sub" style="color:var(--purple);font-weight:600;">🏷️ Promoção/Orçamento: pago ${formatBRL(realC)} · orçado ${formatBRL(quoteC)} (ganho extra +${formatBRL(diff)})</div>`;
       } else if (diff < -0.04) {
-        extraLine = `<div class="item-sub" style="color:var(--amber);">Custo real PEPS: ${formatBRL(realC)} · Orçamento: ${formatBRL(quoteC)}</div>`;
+        extraLine += `<div class="item-sub" style="color:var(--amber);">Custo real PEPS: ${formatBRL(realC)} · Orçamento: ${formatBRL(quoteC)}</div>`;
       }
 
       const actionBtns = [];
-      if (m.stockItemId && !m.deductedFromStock) {
-        actionBtns.push(`<button class="btn btn-sage btn-xs" data-deduct-mat="${escapeHtml(m.id)}" title="Subtrair do estoque agora">⬇ Baixar</button>`);
+      if (m.stockItemId && shortfallQty > 0.0001) {
+        actionBtns.push(`<button class="btn btn-sage btn-xs" data-deduct-mat="${escapeHtml(m.id)}" title="Subtrair do estoque agora">${isPartial ? `⬇ Completar (${formatQty(shortfallQty, unitT)})` : '⬇ Baixar'}</button>`);
       }
       if (!m.stockItemId) {
         actionBtns.push(`<button class="btn btn-secondary btn-xs" data-promote-mat="${escapeHtml(m.id)}" title="Cadastrar este material no Estoque">📦 → Estoque</button>`);
@@ -1521,6 +1574,7 @@
           </div>
           <div class="item-right">
             <strong>${formatBRL(quoteC)}</strong>
+            <button class="btn btn-secondary btn-xs" data-edit-mat="${escapeHtml(m.id)}" title="Editar material">✏️</button>
             <button class="btn btn-danger btn-xs" data-del-mat="${escapeHtml(m.id)}" title="Remover material">✕</button>
           </div>
         </div>
@@ -1663,6 +1717,7 @@
       <div>Mão de obra (${c.hours.toFixed(2)}h): <strong>${formatBRL(c.laborCost)}</strong></div>
       <div>Custos fixos (${p.overheadPercent || 0}%): <strong>${formatBRL(c.overheadCost)}</strong></div>
       <div>Lucro (${p.profitMargin || 0}%): <strong>${formatBRL(c.profitValue)}</strong></div>
+      ${c.salesFeePct > 0 ? `<div style="grid-column:1/-1;">Taxa venda/cartão (${c.salesFeePct}% por fora): <strong>${formatBRL(c.salesFeeAmount)}</strong> · Líquido recebido: <strong>${formatBRL(c.finalPrice - c.salesFeeAmount)}</strong></div>` : ''}
     `;
 
     const discEl = document.getElementById('priceDiscountHighlight');
@@ -2145,6 +2200,7 @@
         await saveTransaction({
           id: uid(),
           type: 'venda',
+          isAdvance: true,
           date: todayISO(),
           amount: val,
           description: `Crédito / Adiantamento — ${fresh.name}`,
@@ -2405,7 +2461,28 @@
       </div>
     `;
 
-    // Lucratividade Real (CMV baseado no custo real pago — inclui vendas e créditos abatidos nas peças)
+    // Lucratividade Real por Competência:
+    // Adiantamentos entram no Fluxo de Caixa quando recebidos, mas só entram no Lucro Real quando abatidos na peça (credito_usado)
+    const vendasEfetivas = inRange
+      .filter((t) => t.type === 'venda' && !isAdvanceTx(t))
+      .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const adiantamentosPeriodo = inRange
+      .filter((t) => isAdvanceTx(t))
+      .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const creditosAbatidosPeriodo = inRange
+      .filter((t) => t.type === 'credito_usado')
+      .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const receitaRealizada = vendasEfetivas + creditosAbatidosPeriodo;
+
+    const accrualNoteEl = document.getElementById('finAccrualNote');
+    if (accrualNoteEl) {
+      if (adiantamentosPeriodo > 0.01 || creditosAbatidosPeriodo > 0.01) {
+        accrualNoteEl.textContent = `Receita realizada: ${formatBRL(receitaRealizada)}`;
+      } else {
+        accrualNoteEl.textContent = '';
+      }
+    }
+
     const paidByProject = {};
     inRange.filter((t) => (t.type === 'venda' || t.type === 'credito_usado') && t.projectId).forEach((t) => {
       paidByProject[t.projectId] = (paidByProject[t.projectId] || 0) + (Number(t.amount) || 0);
@@ -2425,7 +2502,7 @@
       horasVendidas += calc.hours * ratio;
     }
 
-    const lucroLiquido = vendas - cmvMateriais - despesas;
+    const lucroLiquido = receitaRealizada - cmvMateriais - despesas;
     const valorHoraReal = horasVendidas > 0.05 ? lucroLiquido / horasVendidas : null;
 
     document.getElementById('finProfitKpis').innerHTML = `
@@ -2480,6 +2557,7 @@
           </div>
           <div class="item-right">
             <strong style="color:${valColor};">${valPrefix}${formatBRL(t.amount)}</strong>
+            <button class="btn btn-secondary btn-xs" data-edit-tx="${escapeHtml(t.id)}" title="Editar lançamento">✏️</button>
             <button class="btn btn-danger btn-xs" data-del-tx="${escapeHtml(t.id)}" title="${isCreditUse ? 'Excluir e devolver crédito à cliente' : 'Excluir lançamento'}">✕</button>
           </div>
         </div>
@@ -2591,6 +2669,7 @@
     document.getElementById('setHourlyRate').value = state.settings.hourlyRate;
     document.getElementById('setOverhead').value = state.settings.overheadPercent;
     document.getElementById('setProfitMargin').value = state.settings.profitMargin;
+    document.getElementById('setSalesFee').value = state.settings.salesFeePercent ?? 0;
     document.getElementById('setBackupDays').value = state.settings.backupReminderDays || 7;
     document.getElementById('setPixKey').value = state.settings.pixKey || '';
     document.getElementById('setCareDefault').value = state.settings.careDefault || '';
@@ -2730,7 +2809,9 @@
         hourlyRate: state.settings.hourlyRate,
         overheadPercent: state.settings.overheadPercent,
         profitMargin: state.settings.profitMargin,
+        salesFeePercent: state.settings.salesFeePercent ?? 0,
         depositPaid: 0,
+        depositMigrated: true,
         salePriceOverride: 0,
         discountPercent: 0,
         discountMode: '',
@@ -2972,13 +3053,55 @@
 
     if (isEdit) {
       document.getElementById('btnDelStk').onclick = async () => {
-        if (!confirm(`Excluir "${editItem.name}" do estoque?`)) return;
-        await dbDelete('inventory', editItem.id);
-        state.inventory = state.inventory.filter((i) => i.id !== editItem.id);
-        await markDataChanged();
-        closeModal();
-        renderStockView();
-        showToast('Produto excluído.');
+        const linkedTxs = state.transactions.filter((t) => t.stockItemId === editItem.id);
+        const linkedProjs = state.projects.filter((p) => (p.materials || []).some((m) => m.stockItemId === editItem.id));
+
+        if (linkedTxs.length === 0 && linkedProjs.length === 0) {
+          if (!confirm(`Excluir "${editItem.name}" do estoque?`)) return;
+          await dbDelete('inventory', editItem.id);
+          state.inventory = state.inventory.filter((i) => i.id !== editItem.id);
+          await markDataChanged();
+          closeModal();
+          renderStockView();
+          showToast('Produto excluído.');
+          return;
+        }
+
+        openModal(`
+          <h3 style="margin:0 0 8px;">Excluir "${escapeHtml(editItem.name)}"?</h3>
+          <p class="item-sub" style="margin:0 0 12px;">
+            ${linkedProjs.length > 0 ? `• Usado em <strong>${linkedProjs.length} ${linkedProjs.length === 1 ? 'peça' : 'peças'}</strong> (os custos nas peças serão mantidos).<br />` : ''}
+            ${linkedTxs.length > 0 ? `• Possui <strong>${linkedTxs.length} ${linkedTxs.length === 1 ? 'lançamento' : 'lançamentos'}</strong> no Financeiro.` : ''}
+          </p>
+          ${linkedTxs.length > 0 ? `
+            <label class="checkbox-row">
+              <input id="chkDelStkFin" type="checkbox" checked />
+              <span>Também remover os ${linkedTxs.length} lançamento(s) de compra do Financeiro</span>
+            </label>
+          ` : ''}
+          <div style="display:flex; gap:8px; margin-top:12px;">
+            <button id="btnCancelDelStk" class="btn btn-secondary" style="flex:1;">Cancelar</button>
+            <button id="btnConfirmDelStk" class="btn btn-danger" style="flex:1;">Confirmar Exclusão</button>
+          </div>
+        `);
+
+        document.getElementById('btnCancelDelStk').onclick = () => openStockItemModal(editItem);
+        document.getElementById('btnConfirmDelStk').onclick = async () => {
+          const removeFin = linkedTxs.length > 0 && document.getElementById('chkDelStkFin').checked;
+          if (removeFin) {
+            for (const tx of linkedTxs) {
+              await dbDelete('transactions', tx.id);
+            }
+            const delIds = new Set(linkedTxs.map((t) => t.id));
+            state.transactions = state.transactions.filter((t) => !delIds.has(t.id));
+          }
+          await dbDelete('inventory', editItem.id);
+          state.inventory = state.inventory.filter((i) => i.id !== editItem.id);
+          await markDataChanged();
+          closeModal();
+          renderStockView();
+          showToast(removeFin ? 'Produto e lançamentos no Financeiro excluídos.' : 'Produto excluído.');
+        };
       };
     }
 
@@ -3050,6 +3173,7 @@
               unitPrice,
               regularTotalPaid: initRegular,
               regularUnitPrice,
+              paymentMethod: method,
               note: lotNote,
               createdAt: Date.now()
             }
@@ -3255,6 +3379,7 @@
         unitPrice: totalPaid / qty,
         regularTotalPaid,
         regularUnitPrice: regularTotalPaid / qty,
+        paymentMethod: method,
         note,
         createdAt: Date.now()
       });
@@ -3284,6 +3409,166 @@
     };
   }
 
+  async function toggleLotFinance(item, lot) {
+    const existingTx = findLotFinanceTx(item.id, lot.id);
+    if (existingTx) {
+      if (!confirm(`Remover o custo de ${formatBRL(existingTx.amount)} deste lote do Financeiro?`)) return;
+      await dbDelete('transactions', existingTx.id);
+      state.transactions = state.transactions.filter((t) => t.id !== existingTx.id);
+      await markDataChanged();
+      openLotsHistoryModal(item);
+      showToast('Lote removido do Financeiro!');
+    } else {
+      const amount = Number(lot.totalPaid) || 0;
+      if (amount <= 0) {
+        return showToast('Este lote está com valor pago R$ 0,00. Edite o lote primeiro.');
+      }
+      await saveTransaction({
+        id: uid(),
+        type: 'compra_estoque',
+        date: lot.date || todayISO(),
+        amount,
+        description: `Compra: ${item.name} (${formatQty(lot.initialQty, item.unitType)})`,
+        category: item.category,
+        paymentMethod: lot.paymentMethod || 'Pix',
+        stockItemId: item.id,
+        lotId: lot.id,
+        createdAt: Date.now()
+      });
+      openLotsHistoryModal(item);
+      showToast('Compra lançada no Financeiro!');
+    }
+  }
+
+  function openEditLotModal(item, lot) {
+    const isG = item.unitType === 'g';
+    const existingTx = findLotFinanceTx(item.id, lot.id);
+    const curRegTotal = Number(lot.regularTotalPaid) > 0 && Number(lot.regularTotalPaid) > Number(lot.totalPaid) + 0.009
+      ? Number(lot.regularTotalPaid).toFixed(2)
+      : '';
+    const curMethod = (existingTx && existingTx.paymentMethod) || lot.paymentMethod || 'Pix';
+
+    openModal(`
+      <h3 style="margin:0 0 6px;">Editar Compra / Lote</h3>
+      <p class="item-sub" style="margin:0 0 12px;">
+        <strong>${escapeHtml(item.name)}</strong>
+      </p>
+      <div class="form-grid">
+        <div class="form-group">
+          <label for="edLotInitQty">${isG ? 'Peso do inteiro (g) *' : 'Qtd do inteiro (un) *'}</label>
+          <input id="edLotInitQty" type="number" step="0.1" min="0.1" value="${lot.initialQty}" />
+        </div>
+        <div class="form-group">
+          <label for="edLotRemQty">${isG ? 'Saldo restante (g) *' : 'Saldo restante (un) *'}</label>
+          <input id="edLotRemQty" type="number" step="0.1" min="0" value="${lot.remainingQty}" />
+        </div>
+        <div class="form-group">
+          <label for="edLotPaid">Valor pago no inteiro (R$) *</label>
+          <input id="edLotPaid" type="number" step="0.01" min="0" value="${Number(lot.totalPaid || 0).toFixed(2)}" />
+        </div>
+        <div class="form-group">
+          <label for="edLotRegular">Valor comum do inteiro (opc.)</label>
+          <input id="edLotRegular" type="number" step="0.01" min="0" value="${curRegTotal}" placeholder="Mesmo que pago" />
+        </div>
+        <div class="form-group full" style="margin-bottom:0;">
+          <div class="form-grid stack-xs">
+            <div class="form-group">
+              <label for="edLotDate">Data da compra</label>
+              <input id="edLotDate" type="date" value="${escapeHtml(lot.date || todayISO())}" />
+            </div>
+            <div class="form-group">
+              <label for="edLotMethod">Pagamento</label>
+              <select id="edLotMethod">
+                <option value="Pix" ${curMethod === 'Pix' ? 'selected' : ''}>Pix</option>
+                <option value="Cartão" ${curMethod === 'Cartão' ? 'selected' : ''}>Cartão</option>
+                <option value="Dinheiro" ${curMethod === 'Dinheiro' ? 'selected' : ''}>Dinheiro</option>
+                <option value="Transferência" ${curMethod === 'Transferência' ? 'selected' : ''}>Transferência</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div class="form-group full">
+          <label for="edLotNote">Observação / Loja</label>
+          <input id="edLotNote" type="text" value="${escapeHtml(lot.note || '')}" />
+        </div>
+      </div>
+
+      <label class="checkbox-row">
+        <input id="chkEdLotFin" type="checkbox" ${existingTx ? 'checked' : ''} />
+        <span>Lançado no Financeiro (marque para lançar/atualizar ou desmarque para remover)</span>
+      </label>
+
+      <div style="display:flex; gap:8px; margin-top:12px;">
+        <button id="btnCancelEdLot" class="btn btn-secondary" style="flex:1;">Voltar</button>
+        <button id="btnSaveEdLot" class="btn btn-primary" style="flex:1;">Salvar Alterações</button>
+      </div>
+    `);
+
+    document.getElementById('btnCancelEdLot').onclick = () => openLotsHistoryModal(item);
+    document.getElementById('btnSaveEdLot').onclick = async () => {
+      const initQty = Number(document.getElementById('edLotInitQty').value);
+      const remQty = Number(document.getElementById('edLotRemQty').value);
+      const totalPaid = Number(document.getElementById('edLotPaid').value);
+      const regInput = Number(document.getElementById('edLotRegular').value);
+      const regularTotalPaid = regInput > 0 ? regInput : totalPaid;
+      const date = document.getElementById('edLotDate').value || todayISO();
+      const paymentMethod = document.getElementById('edLotMethod').value;
+      const note = document.getElementById('edLotNote').value.trim();
+      const wantFin = document.getElementById('chkEdLotFin').checked;
+
+      if (!initQty || initQty <= 0 || isNaN(totalPaid) || totalPaid < 0) {
+        return showToast('Informe a quantidade inteira e o valor pago.');
+      }
+      if (isNaN(remQty) || remQty < 0 || remQty > initQty) {
+        return showToast(`O saldo restante deve estar entre 0 e ${formatQty(initQty, item.unitType)}.`);
+      }
+
+      lot.initialQty = initQty;
+      lot.remainingQty = Number(remQty.toFixed(4));
+      lot.totalPaid = totalPaid;
+      lot.unitPrice = totalPaid / initQty;
+      lot.regularTotalPaid = regularTotalPaid;
+      lot.regularUnitPrice = regularTotalPaid / initQty;
+      lot.date = date;
+      lot.paymentMethod = paymentMethod;
+      lot.note = note;
+
+      await saveInventoryItem(item);
+
+      const curTx = findLotFinanceTx(item.id, lot.id);
+      if (wantFin && totalPaid > 0) {
+        if (curTx) {
+          curTx.amount = totalPaid;
+          curTx.date = date;
+          curTx.paymentMethod = paymentMethod;
+          curTx.category = item.category;
+          curTx.description = `Compra: ${item.name} (${formatQty(initQty, item.unitType)})`;
+          await saveTransaction(curTx, false);
+        } else {
+          await saveTransaction({
+            id: uid(),
+            type: 'compra_estoque',
+            date,
+            amount: totalPaid,
+            description: `Compra: ${item.name} (${formatQty(initQty, item.unitType)})`,
+            category: item.category,
+            paymentMethod,
+            stockItemId: item.id,
+            lotId: lot.id,
+            createdAt: Date.now()
+          }, false);
+        }
+      } else if (!wantFin && curTx) {
+        await dbDelete('transactions', curTx.id);
+        state.transactions = state.transactions.filter((t) => t.id !== curTx.id);
+      }
+
+      renderStockView();
+      openLotsHistoryModal(item);
+      showToast('Lote atualizado!');
+    };
+  }
+
   function openLotsHistoryModal(item) {
     const stats = getStockStats(item);
     openModal(`
@@ -3298,21 +3583,25 @@
           const regTotal = Number(lot.regularTotalPaid) > 0 ? Number(lot.regularTotalPaid) : Number(lot.totalPaid);
           const isPromo = regTotal > Number(lot.totalPaid) + 0.04;
           const remValPaid = Math.max(0, Number(lot.remainingQty) || 0) * (Number(lot.unitPrice) || 0);
+          const inFin = Boolean(findLotFinanceTx(item.id, lot.id));
           return `
-            <div class="item-row">
+            <div class="item-row" style="align-items:flex-start;">
               <div class="item-info">
                 <div class="item-title">
                   ${formatDateBR(lot.date)} · Pago ${formatBRL(lot.totalPaid)}
                   <span class="status-pill ${isEmpty ? 'out' : 'ok'}">${isEmpty ? 'Esgotado' : `Resta ${formatQty(lot.remainingQty, item.unitType)} (${formatBRL(remValPaid)})`}</span>
                   ${isPromo ? '<span class="status-pill promo">🏷️ Promo</span>' : ''}
+                  <span class="status-pill ${inFin ? 'blue' : ''}">${inFin ? '💰 No Fin.' : 'Fora do Fin.'}</span>
                 </div>
                 <div class="item-sub">
                   Inteiro: ${formatQty(lot.initialQty, item.unitType)} (${formatUnitCost(lot.unitPrice, item.unitType)})${isPromo ? ` · Comum: ${formatBRL(regTotal)} (${formatUnitCost(regU, item.unitType)})` : ''} · ${escapeHtml(lot.note || '')}
                 </div>
-              </div>
-              <div class="item-right">
-                <button class="btn btn-secondary btn-xs" data-adj-lot="${escapeHtml(lot.id)}" title="Ajustar saldo restante na balança">⚖️</button>
-                <button class="btn btn-danger btn-xs" data-del-lot="${escapeHtml(lot.id)}" title="Excluir lote">✕</button>
+                <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:6px;">
+                  <button class="btn ${inFin ? 'btn-secondary' : 'btn-sage'} btn-xs" data-toggle-lot-fin="${escapeHtml(lot.id)}" title="${inFin ? 'Remover custo deste lote do Financeiro' : 'Adicionar custo deste lote ao Financeiro'}">${inFin ? '💰 Remover do Fin.' : '+ 💰 Lançar no Fin.'}</button>
+                  <button class="btn btn-secondary btn-xs" data-edit-lot="${escapeHtml(lot.id)}" title="Editar valores, data e saldo">✏️ Editar</button>
+                  <button class="btn btn-secondary btn-xs" data-adj-lot="${escapeHtml(lot.id)}" title="Ajustar saldo restante na balança">⚖️</button>
+                  <button class="btn btn-danger btn-xs" data-del-lot="${escapeHtml(lot.id)}" title="Excluir lote">✕</button>
+                </div>
               </div>
             </div>
           `;
@@ -3329,6 +3618,18 @@
       closeModal();
       openRestockModal(item);
     };
+    document.querySelectorAll('[data-toggle-lot-fin]').forEach((btn) => {
+      btn.onclick = async () => {
+        const lot = (item.lots || []).find((l) => l.id === btn.dataset.toggleLotFin);
+        if (lot) await toggleLotFinance(item, lot);
+      };
+    });
+    document.querySelectorAll('[data-edit-lot]').forEach((btn) => {
+      btn.onclick = () => {
+        const lot = (item.lots || []).find((l) => l.id === btn.dataset.editLot);
+        if (lot) openEditLotModal(item, lot);
+      };
+    });
     document.querySelectorAll('[data-adj-lot]').forEach((btn) => {
       btn.onclick = async () => {
         const lot = (item.lots || []).find((l) => l.id === btn.dataset.adjLot);
@@ -3352,11 +3653,48 @@
     });
     document.querySelectorAll('[data-del-lot]').forEach((btn) => {
       btn.onclick = async () => {
-        if (!confirm('Remover este lote do histórico?')) return;
-        item.lots = (item.lots || []).filter((l) => l.id !== btn.dataset.delLot);
-        await saveInventoryItem(item);
-        renderStockView();
-        openLotsHistoryModal(item);
+        const lot = (item.lots || []).find((l) => l.id === btn.dataset.delLot);
+        if (!lot) return;
+        const linkedTx = findLotFinanceTx(item.id, lot.id);
+
+        if (!linkedTx) {
+          if (!confirm('Remover este lote do histórico?')) return;
+          item.lots = (item.lots || []).filter((l) => l.id !== lot.id);
+          await saveInventoryItem(item);
+          renderStockView();
+          openLotsHistoryModal(item);
+          showToast('Lote removido.');
+          return;
+        }
+
+        openModal(`
+          <h3 style="margin:0 0 8px;">Excluir Lote de ${formatDateBR(lot.date)}?</h3>
+          <p class="item-sub" style="margin:0 0 12px;">
+            Este lote possui um lançamento de <strong>${formatBRL(linkedTx.amount)}</strong> no Financeiro.
+          </p>
+          <label class="checkbox-row">
+            <input id="chkDelLotFin" type="checkbox" checked />
+            <span>Também remover o lançamento de ${formatBRL(linkedTx.amount)} do Financeiro</span>
+          </label>
+          <div style="display:flex; gap:8px; margin-top:12px;">
+            <button id="btnCancelDelLot" class="btn btn-secondary" style="flex:1;">Cancelar</button>
+            <button id="btnConfirmDelLot" class="btn btn-danger" style="flex:1;">Excluir Lote</button>
+          </div>
+        `);
+
+        document.getElementById('btnCancelDelLot').onclick = () => openLotsHistoryModal(item);
+        document.getElementById('btnConfirmDelLot').onclick = async () => {
+          const removeFin = document.getElementById('chkDelLotFin').checked;
+          if (removeFin) {
+            await dbDelete('transactions', linkedTx.id);
+            state.transactions = state.transactions.filter((t) => t.id !== linkedTx.id);
+          }
+          item.lots = (item.lots || []).filter((l) => l.id !== lot.id);
+          await saveInventoryItem(item);
+          renderStockView();
+          openLotsHistoryModal(item);
+          showToast(removeFin ? 'Lote e lançamento no Financeiro removidos.' : 'Lote removido.');
+        };
       };
     });
   }
@@ -3896,8 +4234,15 @@
     const deduct = document.getElementById('chkDeductStock').checked;
     const sim = simulateFifoConsumption(item, qty);
 
+    let appliedAllocs = [];
+    let deductedQty = 0;
+    let shortfallQty = qty;
+
     if (deduct && sim.allocations.length > 0) {
       await applyStockDeduction(item, sim.allocations);
+      appliedAllocs = sim.allocations;
+      deductedQty = appliedAllocs.reduce((s, a) => s + (Number(a.qty) || 0), 0);
+      shortfallQty = Math.max(0, Number((qty - deductedQty).toFixed(4)));
     }
 
     const mat = {
@@ -3912,8 +4257,10 @@
       totalCost: sim.realCost,        // Custo real pago (PEPS)
       quoteCost: sim.regularCost,     // Valor comum (fora de promoção) para orçamento
       stockItemId: item.id,
-      deductedFromStock: deduct && sim.allocations.length > 0,
-      allocations: deduct ? sim.allocations : []
+      deductedFromStock: deduct && deductedQty > 0 && shortfallQty <= 0.0001,
+      deductedQty: Number(deductedQty.toFixed(4)),
+      shortfallQty: deduct ? shortfallQty : qty,
+      allocations: appliedAllocs
     };
 
     p.materials = p.materials || [];
@@ -3923,47 +4270,76 @@
     state.selectedStockItemId = null;
     renderMaterialsTab();
     renderPricingTab();
-    showToast(deduct ? 'Material vinculado e baixado do estoque!' : 'Material vinculado à peça!');
+    if (deduct && deductedQty > 0 && shortfallQty > 0.0001) {
+      showToast(`Baixa parcial: ${formatQty(deductedQty, item.unitType)} baixados · falta ${formatQty(shortfallQty, item.unitType)}.`);
+    } else if (deduct && deductedQty > 0) {
+      showToast('Material vinculado e baixado do estoque!');
+    } else if (deduct) {
+      showToast('Material vinculado (sem saldo no estoque para baixar agora).');
+    } else {
+      showToast('Material vinculado à peça!');
+    }
   }
 
   async function deductSingleMaterial(project, mat, silent = false) {
-    if (!mat || !mat.stockItemId || mat.deductedFromStock) return { ok: false, reason: 'already' };
+    if (!mat || !mat.stockItemId) return { ok: false, reason: 'invalid' };
+    const needed = getMaterialShortfallQty(mat);
+    if (needed <= 0.0001) return { ok: false, reason: 'already' };
+
     const stockItem = state.inventory.find((i) => i.id === mat.stockItemId);
     if (!stockItem) {
       if (!silent) showToast('Este produto não existe mais no Estoque.');
       return { ok: false, reason: 'missing' };
     }
 
-    const qty = mat.mode === 'weight' ? (Number(mat.usedWeightGrams ?? mat.qty) || 0) : (Number(mat.qty) || 0);
-    if (qty <= 0) return { ok: false, reason: 'zero' };
-
-    const sim = simulateFifoConsumption(stockItem, qty);
+    const sim = simulateFifoConsumption(stockItem, needed);
     if (sim.allocations.length === 0) {
       if (!silent) showToast(`"${stockItem.name}" está sem saldo no estoque (Em falta).`);
       return { ok: false, reason: 'empty' };
     }
 
     await applyStockDeduction(stockItem, sim.allocations);
-    mat.deductedFromStock = true;
-    mat.allocations = sim.allocations;
-    mat.totalCost = sim.realCost;
+
+    // Combina alocações anteriores (caso fosse baixa parcial) com as novas
+    const mergedAllocs = [...(Array.isArray(mat.allocations) ? mat.allocations : [])];
+    for (const a of sim.allocations) {
+      const prev = mergedAllocs.find((x) => x.lotId === a.lotId);
+      if (prev) prev.qty = Number((prev.qty + a.qty).toFixed(4));
+      else mergedAllocs.push({ ...a });
+    }
+
+    const totalQty = getMaterialQty(mat);
+    const totalDeducted = mergedAllocs.reduce((s, a) => s + (Number(a.qty) || 0), 0);
+    const newShortfall = Math.max(0, Number((totalQty - totalDeducted).toFixed(4)));
+
+    const allocRealCost = mergedAllocs.reduce((s, a) => s + (Number(a.qty) || 0) * (Number(a.unitPrice) || 0), 0);
+    const allocRegCost = mergedAllocs.reduce(
+      (s, a) => s + (Number(a.qty) || 0) * (Number(a.regularUnitPrice ?? a.unitPrice) || 0),
+      0
+    );
+
+    mat.allocations = mergedAllocs;
+    mat.deductedQty = Number(totalDeducted.toFixed(4));
+    mat.shortfallQty = newShortfall;
+    mat.deductedFromStock = newShortfall <= 0.0001;
+    mat.totalCost = allocRealCost + newShortfall * sim.latestUnitPrice;
     mat.unitPrice = sim.latestUnitPrice;
     mat.regularUnitPrice = sim.latestRegularUnitPrice;
     if (!mat.quoteCost || mat.quoteCost <= 0) {
-      mat.quoteCost = sim.regularCost;
+      mat.quoteCost = allocRegCost + newShortfall * sim.latestRegularUnitPrice;
     }
 
     if (!silent) {
       await saveProject(project);
       renderMaterialsTab();
       renderPricingTab();
-      if (sim.shortfallQty > 0) {
-        showToast(`Baixa parcial realizada (faltaram ${formatQty(sim.shortfallQty, stockItem.unitType)} no estoque).`);
+      if (newShortfall > 0.0001) {
+        showToast(`Baixa parcial realizada · ainda falta baixar ${formatQty(newShortfall, stockItem.unitType)}.`);
       } else {
-        showToast('Baixa no estoque realizada (PEPS)!');
+        showToast('Baixa no estoque concluída (PEPS)!');
       }
     }
-    return { ok: true, shortfallQty: sim.shortfallQty };
+    return { ok: true, shortfallQty: newShortfall };
   }
 
   async function deductAllPendingMaterials(project, silentToast = false) {
@@ -4006,6 +4382,8 @@
     for (const mat of deducted) {
       await restoreStockFromMaterial(mat);
       mat.deductedFromStock = false;
+      mat.deductedQty = 0;
+      mat.shortfallQty = getMaterialQty(mat);
       mat.allocations = [];
       reverted++;
     }
@@ -4502,6 +4880,374 @@
     };
   }
 
+  function openEditSessionModal(project, session) {
+    const totalMin = Math.max(1, Math.round((Number(session.durationMs) || 0) / 60000));
+    const initH = Math.floor(totalMin / 60);
+    const initM = totalMin % 60;
+
+    openModal(`
+      <h3 style="margin:0 0 12px;">Editar Sessão de Trabalho</h3>
+      <div class="form-grid">
+        <div class="form-group">
+          <label for="edSesHours">Horas</label>
+          <input id="edSesHours" type="number" min="0" value="${initH}" />
+        </div>
+        <div class="form-group">
+          <label for="edSesMinutes">Minutos</label>
+          <input id="edSesMinutes" type="number" min="0" max="59" value="${initM}" />
+        </div>
+        <div class="form-group full">
+          <label for="edSesNote">Etapa / Observação</label>
+          <input id="edSesNote" type="text" value="${escapeHtml(session.note || 'Produção')}" />
+        </div>
+      </div>
+      <div style="display:flex; gap:8px; margin-top:8px;">
+        <button id="btnCancelEdSes" class="btn btn-secondary" style="flex:1;">Cancelar</button>
+        <button id="btnSaveEdSes" class="btn btn-primary" style="flex:1;">Salvar</button>
+      </div>
+    `);
+
+    document.getElementById('btnCancelEdSes').onclick = closeModal;
+    document.getElementById('btnSaveEdSes').onclick = async () => {
+      const h = Math.max(0, Number(document.getElementById('edSesHours').value) || 0);
+      const m = Math.max(0, Number(document.getElementById('edSesMinutes').value) || 0);
+      const ms = (h * 60 + m) * 60 * 1000;
+      if (ms <= 0) return showToast('Informe um tempo maior que zero.');
+      session.durationMs = ms;
+      session.note = document.getElementById('edSesNote').value.trim() || 'Produção';
+      await saveProject(project);
+      closeModal();
+      updateTimerDisplay();
+      renderSessionsList(project);
+      renderPricingTab();
+      showToast('Sessão atualizada!');
+    };
+  }
+
+  function openEditMaterialModal(project, mat) {
+    if (mat.stockItemId) {
+      const unitT = mat.mode === 'weight' ? 'g' : 'un';
+      const curQty = getMaterialQty(mat);
+      const stockItem = state.inventory.find((i) => i.id === mat.stockItemId);
+      const hadDeduction = getMaterialDeductedQty(mat) > 0.0001;
+
+      openModal(`
+        <h3 style="margin:0 0 6px;">Editar Material da Peça</h3>
+        <p class="item-sub" style="margin:0 0 12px;">
+          <strong>${escapeHtml(mat.name)}</strong>${stockItem ? ` · Vinculado ao Estoque` : ''}
+        </p>
+        <div class="form-grid">
+          <div class="form-group full">
+            <label for="edMatStockQty">${unitT === 'g' ? 'Gramas usadas (g) *' : 'Unidades usadas (un) *'}</label>
+            <input id="edMatStockQty" type="number" step="0.1" min="0.1" value="${curQty}" autofocus />
+          </div>
+          <div class="form-group full">
+            <label for="edMatStockQuote">Valor no orçamento (R$ — deixe vazio p/ recalcular)</label>
+            <input id="edMatStockQuote" type="number" step="0.01" min="0" placeholder="Automático pelo estoque" />
+          </div>
+        </div>
+        ${hadDeduction ? '<p class="item-sub" style="margin:0 0 10px;">ℹ️ Ao mudar a quantidade, a baixa anterior será estornada e recalculada automaticamente (PEPS).</p>' : ''}
+        <div style="display:flex; gap:8px; margin-top:8px;">
+          <button id="btnCancelEdMat" class="btn btn-secondary" style="flex:1;">Cancelar</button>
+          <button id="btnSaveEdMat" class="btn btn-primary" style="flex:1;">Salvar</button>
+        </div>
+      `);
+
+      document.getElementById('btnCancelEdMat').onclick = closeModal;
+      document.getElementById('btnSaveEdMat').onclick = async () => {
+        const newQty = Number(document.getElementById('edMatStockQty').value);
+        const manualQuoteRaw = document.getElementById('edMatStockQuote').value.trim();
+        if (!newQty || newQty <= 0) return showToast('Informe uma quantidade válida.');
+
+        if (hadDeduction) {
+          await restoreStockFromMaterial(mat);
+          mat.allocations = [];
+          mat.deductedQty = 0;
+          mat.deductedFromStock = false;
+        }
+
+        mat.qty = newQty;
+        if (mat.mode === 'weight') mat.usedWeightGrams = newQty;
+
+        if (stockItem) {
+          const sim = simulateFifoConsumption(stockItem, newQty);
+          if (hadDeduction && sim.allocations.length > 0) {
+            await applyStockDeduction(stockItem, sim.allocations);
+            const dedQ = sim.allocations.reduce((s, a) => s + (Number(a.qty) || 0), 0);
+            const shQ = Math.max(0, Number((newQty - dedQ).toFixed(4)));
+            mat.allocations = sim.allocations;
+            mat.deductedQty = Number(dedQ.toFixed(4));
+            mat.shortfallQty = shQ;
+            mat.deductedFromStock = shQ <= 0.0001;
+          } else {
+            mat.shortfallQty = newQty;
+            mat.deductedQty = 0;
+            mat.deductedFromStock = false;
+          }
+          mat.totalCost = sim.realCost;
+          mat.unitPrice = sim.latestUnitPrice;
+          mat.regularUnitPrice = sim.latestRegularUnitPrice;
+          mat.quoteCost = manualQuoteRaw !== '' ? Math.max(0, Number(manualQuoteRaw) || 0) : sim.regularCost;
+        } else {
+          const ratio = curQty > 0 ? newQty / curQty : 1;
+          mat.totalCost = (Number(mat.totalCost) || 0) * ratio;
+          mat.quoteCost = manualQuoteRaw !== '' ? Math.max(0, Number(manualQuoteRaw) || 0) : (Number(mat.quoteCost ?? mat.totalCost) || 0) * ratio;
+        }
+
+        await saveProject(project);
+        closeModal();
+        renderMaterialsTab();
+        renderPricingTab();
+        showToast('Material atualizado!');
+      };
+      return;
+    }
+
+    // Material Avulso
+    const cats = [...getProductCategories()];
+    if (mat.category && !cats.includes(mat.category)) cats.push(mat.category);
+    const existingTx = mat.financeTxId ? state.transactions.find((t) => t.id === mat.financeTxId) : null;
+    const isWeight = mat.mode === 'weight';
+
+    openModal(`
+      <h3 style="margin:0 0 12px;">Editar Material Avulso</h3>
+      <div class="form-grid">
+        <div class="form-group full">
+          <label for="edAvName">Nome do item *</label>
+          <input id="edAvName" type="text" value="${escapeHtml(mat.name)}" />
+        </div>
+        <div class="form-group full">
+          <label for="edAvCat">Categoria</label>
+          <select id="edAvCat">
+            ${cats.map((c) => `<option value="${escapeHtml(c)}" ${mat.category === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+          </select>
+        </div>
+        ${isWeight ? `
+          <div class="form-group">
+            <label for="edAvPackW">Peso novelo fechado (g) *</label>
+            <input id="edAvPackW" type="number" step="1" min="1" value="${Number(mat.totalWeightGrams) || 500}" />
+          </div>
+          <div class="form-group">
+            <label for="edAvPackP">Preço do novelo (R$) *</label>
+            <input id="edAvPackP" type="number" step="0.01" min="0" value="${Number(mat.unitPrice || 0).toFixed(2)}" />
+          </div>
+          <div class="form-group full">
+            <label for="edAvUsedG">Gramas usadas (g) *</label>
+            <input id="edAvUsedG" type="number" step="1" min="1" value="${Number(mat.usedWeightGrams ?? mat.qty) || 0}" />
+          </div>
+        ` : `
+          <div class="form-group">
+            <label for="edAvQty">Quantidade *</label>
+            <input id="edAvQty" type="number" step="0.1" min="0.1" value="${Number(mat.qty) || 1}" />
+          </div>
+          <div class="form-group">
+            <label for="edAvUnitP">Valor unitário (R$) *</label>
+            <input id="edAvUnitP" type="number" step="0.01" min="0" value="${Number(mat.unitPrice || 0).toFixed(2)}" />
+          </div>
+        `}
+        <div class="form-group full" style="margin-bottom:0;">
+          <div class="form-grid stack-xs">
+            <div class="form-group">
+              <label for="edAvDate">Data da compra</label>
+              <input id="edAvDate" type="date" value="${escapeHtml((existingTx && existingTx.date) || mat.buyDate || todayISO())}" />
+            </div>
+            <div class="form-group">
+              <label for="edAvMethod">Pagamento</label>
+              <select id="edAvMethod">
+                ${['Pix', 'Cartão', 'Dinheiro', 'Transferência'].map((mOpt) => `<option value="${mOpt}" ${((existingTx && existingTx.paymentMethod) || mat.paymentMethod || 'Pix') === mOpt ? 'selected' : ''}>${mOpt}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+      <label class="checkbox-row">
+        <input id="chkEdAvFin" type="checkbox" ${existingTx ? 'checked' : ''} />
+        <span>Lançado no Financeiro</span>
+      </label>
+      <div style="display:flex; gap:8px; margin-top:10px;">
+        <button id="btnCancelEdAv" class="btn btn-secondary" style="flex:1;">Cancelar</button>
+        <button id="btnSaveEdAv" class="btn btn-primary" style="flex:1;">Salvar</button>
+      </div>
+    `);
+
+    document.getElementById('btnCancelEdAv').onclick = closeModal;
+    document.getElementById('btnSaveEdAv').onclick = async () => {
+      const name = document.getElementById('edAvName').value.trim();
+      const category = document.getElementById('edAvCat').value;
+      const buyDate = document.getElementById('edAvDate').value || todayISO();
+      const paymentMethod = document.getElementById('edAvMethod').value;
+      const wantFin = document.getElementById('chkEdAvFin').checked;
+      if (!name) return showToast('Informe o nome do material.');
+
+      let totalCost = 0;
+      if (isWeight) {
+        const pw = Number(document.getElementById('edAvPackW').value);
+        const pp = Number(document.getElementById('edAvPackP').value);
+        const ug = Number(document.getElementById('edAvUsedG').value);
+        if (!pw || !ug || isNaN(pp) || pp < 0) return showToast('Preencha peso, preço e gramas usadas.');
+        totalCost = (pp / pw) * ug;
+        mat.totalWeightGrams = pw;
+        mat.unitPrice = pp;
+        mat.usedWeightGrams = ug;
+        mat.qty = ug;
+      } else {
+        const q = Number(document.getElementById('edAvQty').value);
+        const up = Number(document.getElementById('edAvUnitP').value);
+        if (!q || isNaN(up) || up < 0) return showToast('Preencha quantidade e valor unitário.');
+        totalCost = q * up;
+        mat.qty = q;
+        mat.unitPrice = up;
+      }
+
+      mat.name = name;
+      mat.category = category;
+      mat.totalCost = totalCost;
+      mat.quoteCost = totalCost;
+      mat.buyDate = buyDate;
+      mat.paymentMethod = paymentMethod;
+
+      const curTx = mat.financeTxId ? state.transactions.find((t) => t.id === mat.financeTxId) : null;
+      if (wantFin && totalCost > 0) {
+        if (curTx) {
+          curTx.amount = Number(totalCost.toFixed(2));
+          curTx.date = buyDate;
+          curTx.category = category;
+          curTx.paymentMethod = paymentMethod;
+          curTx.description = `Material avulso: ${name} (${project.name})`;
+          await saveTransaction(curTx, false);
+        } else {
+          const txId = uid();
+          await saveTransaction({
+            id: txId,
+            type: 'compra_estoque',
+            date: buyDate,
+            amount: Number(totalCost.toFixed(2)),
+            description: `Material avulso: ${name} (${project.name})`,
+            category,
+            paymentMethod,
+            projectId: project.id,
+            materialId: mat.id,
+            createdAt: Date.now()
+          }, false);
+          mat.financeTxId = txId;
+        }
+      } else if (!wantFin && curTx) {
+        await dbDelete('transactions', curTx.id);
+        state.transactions = state.transactions.filter((t) => t.id !== curTx.id);
+        mat.financeTxId = '';
+      }
+
+      await saveProject(project);
+      closeModal();
+      renderMaterialsTab();
+      renderPricingTab();
+      showToast('Material avulso atualizado!');
+    };
+  }
+
+  function openEditTransactionModal(tx) {
+    const isCreditUse = tx.type === 'credito_usado';
+    const isLinkedStock = Boolean(tx.stockItemId && tx.lotId);
+    const baseExpenseCats = ['Venda / Encomenda', 'Adiantamento Cliente', 'Abatimento Crédito', 'Frete / Entrega', 'Taxas / Cartão', 'Marketing / Anúncios', 'Venda Avulsa'];
+    const mergedCats = [...new Set([...baseExpenseCats, ...getProductCategories(), tx.category || 'Outros', 'Outros'])];
+
+    openModal(`
+      <h3 style="margin:0 0 12px;">Editar Lançamento Financeiro</h3>
+      <div class="form-grid">
+        ${!isCreditUse && !isLinkedStock ? `
+          <div class="form-group">
+            <label for="edTxType">Tipo</label>
+            <select id="edTxType">
+              <option value="venda" ${tx.type === 'venda' ? 'selected' : ''}>Venda (Entrada)</option>
+              <option value="compra_estoque" ${tx.type === 'compra_estoque' ? 'selected' : ''}>Compra Material</option>
+              <option value="despesa" ${tx.type === 'despesa' ? 'selected' : ''}>Despesa (Saída)</option>
+            </select>
+          </div>
+        ` : ''}
+        <div class="form-group ${isCreditUse || isLinkedStock ? 'full' : ''}">
+          <label for="edTxAmount">Valor (R$) *</label>
+          <input id="edTxAmount" type="number" step="0.01" min="0.01" value="${Number(tx.amount || 0).toFixed(2)}" />
+        </div>
+        <div class="form-group full">
+          <label for="edTxDesc">Descrição *</label>
+          <input id="edTxDesc" type="text" value="${escapeHtml(tx.description || '')}" />
+        </div>
+        <div class="form-group">
+          <label for="edTxCat">Categoria</label>
+          <select id="edTxCat">
+            ${mergedCats.map((c) => `<option value="${escapeHtml(c)}" ${tx.category === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="edTxDate">Data</label>
+          <input id="edTxDate" type="date" value="${escapeHtml(tx.date || todayISO())}" />
+        </div>
+        <div class="form-group full">
+          <label for="edTxMethod">Forma de pagamento</label>
+          <select id="edTxMethod">
+            ${['Pix', 'Cartão', 'Dinheiro', 'Transferência', 'Crédito Cliente'].map((mOpt) => `<option value="${mOpt}" ${(tx.paymentMethod || 'Pix') === mOpt ? 'selected' : ''}>${mOpt}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      ${isCreditUse ? '<p class="item-sub" style="margin:0 0 10px;">ℹ️ Alterar o valor ajusta automaticamente o saldo de crédito da cliente.</p>' : ''}
+      <div style="display:flex; gap:8px; margin-top:10px;">
+        <button id="btnCancelEdTx" class="btn btn-secondary" style="flex:1;">Cancelar</button>
+        <button id="btnSaveEdTx" class="btn btn-primary" style="flex:1;">Salvar</button>
+      </div>
+    `);
+
+    document.getElementById('btnCancelEdTx').onclick = closeModal;
+    document.getElementById('btnSaveEdTx').onclick = async () => {
+      const newAmount = Number(document.getElementById('edTxAmount').value);
+      const description = document.getElementById('edTxDesc').value.trim();
+      const category = document.getElementById('edTxCat').value;
+      const date = document.getElementById('edTxDate').value || todayISO();
+      const paymentMethod = document.getElementById('edTxMethod').value;
+      const typeEl = document.getElementById('edTxType');
+      const newType = typeEl ? typeEl.value : tx.type;
+
+      if (!newAmount || newAmount <= 0 || !description) {
+        return showToast('Preencha valor e descrição.');
+      }
+
+      if (isCreditUse && tx.clientId) {
+        const cli = getClientById(tx.clientId);
+        if (cli) {
+          const delta = Number((newAmount - (Number(tx.amount) || 0)).toFixed(2));
+          const avail = Number(cli.creditBalance) || 0;
+          if (delta > avail + 0.01) {
+            return showToast(`Crédito disponível da cliente insuficiente (máx. adicional: ${formatBRL(avail)}).`);
+          }
+          cli.creditBalance = Math.max(0, Number((avail - delta).toFixed(2)));
+          await saveClient(cli, false);
+        }
+      }
+
+      tx.type = newType;
+      tx.amount = Number(newAmount.toFixed(2));
+      tx.description = description;
+      tx.category = category;
+      tx.date = date;
+      tx.paymentMethod = paymentMethod;
+      if (category === 'Adiantamento Cliente' && !tx.projectId && newType === 'venda') {
+        tx.isAdvance = true;
+      }
+      await saveTransaction(tx);
+
+      if (tx.projectId) {
+        const proj = state.projects.find((p) => p.id === tx.projectId);
+        if (proj) {
+          proj.depositPaid = getProjectPaidTotal(proj);
+          await saveProject(proj, false);
+        }
+      }
+
+      closeModal();
+      renderFinanceView();
+      showToast('Lançamento atualizado!');
+    };
+  }
+
   async function applyReplacementPricesToProject() {
     const p = getCurrentProject();
     if (!p) return;
@@ -4739,6 +5485,14 @@
     });
 
     document.getElementById('sessionsList').addEventListener('click', async (e) => {
+      const editBtn = e.target.closest('[data-edit-session]');
+      if (editBtn) {
+        const p = getCurrentProject();
+        if (!p) return;
+        const ses = (p.sessions || []).find((s) => s.id === editBtn.dataset.editSession);
+        if (ses) openEditSessionModal(p, ses);
+        return;
+      }
       const btn = e.target.closest('[data-del-session]');
       if (!btn) return;
       const p = getCurrentProject();
@@ -4787,6 +5541,13 @@
     document.getElementById('materialsList').addEventListener('click', async (e) => {
       const p = getCurrentProject();
       if (!p) return;
+
+      const editMatBtn = e.target.closest('[data-edit-mat]');
+      if (editMatBtn) {
+        const mat = (p.materials || []).find((m) => m.id === editMatBtn.dataset.editMat);
+        if (mat) openEditMaterialModal(p, mat);
+        return;
+      }
 
       const deductBtn = e.target.closest('[data-deduct-mat]');
       if (deductBtn) {
@@ -4936,6 +5697,7 @@
       ['inpHourlyRate', 'hourlyRate', Number],
       ['inpOverhead', 'overheadPercent', Number],
       ['inpProfitMargin', 'profitMargin', Number],
+      ['inpSalesFee', 'salesFeePercent', Number],
       ['specName', 'name', String],
       ['specStatus', 'status', String],
       ['specDueDate', 'dueDate', String],
@@ -4970,7 +5732,7 @@
         }
         await saveProject(p, false);
 
-        if (['hourlyRate', 'overheadPercent', 'profitMargin'].includes(prop)) {
+        if (['hourlyRate', 'overheadPercent', 'profitMargin', 'salesFeePercent'].includes(prop)) {
           syncPricingDiscountInputs(p);
           renderPricingHeroOnly();
           refreshQuotePreview();
@@ -5126,6 +5888,7 @@
       copy.sessions = [];
       copy.activeSessionStart = null;
       copy.depositPaid = 0;
+      copy.depositMigrated = true;
       copy.salePriceOverride = 0;
       copy.discountPercent = 0;
       copy.discountMode = '';
@@ -5140,12 +5903,75 @@
 
     document.getElementById('btnDeleteProject').addEventListener('click', async () => {
       const p = getCurrentProject();
-      if (!p || !confirm(`Excluir definitivamente "${p.name}"?`)) return;
-      await dbDelete('projects', p.id);
-      state.projects = state.projects.filter((item) => item.id !== p.id);
-      await markDataChanged();
-      switchView('projects');
-      showToast('Peça excluída.');
+      if (!p) return;
+      const deductedMats = getDeductedStockMaterials(p);
+      const linkedTxs = state.transactions.filter((t) => t.projectId === p.id);
+
+      if (deductedMats.length === 0 && linkedTxs.length === 0) {
+        if (!confirm(`Excluir definitivamente "${p.name}"?`)) return;
+        await dbDelete('projects', p.id);
+        state.projects = state.projects.filter((item) => item.id !== p.id);
+        await markDataChanged();
+        switchView('projects');
+        showToast('Peça excluída.');
+        return;
+      }
+
+      openModal(`
+        <h3 style="margin:0 0 8px;">Excluir "${escapeHtml(p.name)}"?</h3>
+        <p class="item-sub" style="margin:0 0 12px;">
+          Esta peça possui registros vinculados no Estoque e/ou Financeiro. Escolha como deseja tratar antes de excluir:
+        </p>
+        ${deductedMats.length > 0 ? `
+          <label class="checkbox-row">
+            <input id="chkDelProjRestoreStk" type="checkbox" checked />
+            <span>Devolver ${deductedMats.length} ${deductedMats.length === 1 ? 'material baixado' : 'materiais baixados'} ao Estoque</span>
+          </label>
+        ` : ''}
+        ${linkedTxs.length > 0 ? `
+          <label class="checkbox-row">
+            <input id="chkDelProjRemoveFin" type="checkbox" checked />
+            <span>Remover ${linkedTxs.length} ${linkedTxs.length === 1 ? 'lançamento vinculado' : 'lançamentos vinculados'} do Financeiro (estornando créditos à cliente)</span>
+          </label>
+        ` : ''}
+        <div style="display:flex; gap:8px; margin-top:12px;">
+          <button id="btnCancelDelProj" class="btn btn-secondary" style="flex:1;">Cancelar</button>
+          <button id="btnConfirmDelProj" class="btn btn-danger" style="flex:1;">Excluir Peça</button>
+        </div>
+      `);
+
+      document.getElementById('btnCancelDelProj').onclick = closeModal;
+      document.getElementById('btnConfirmDelProj').onclick = async () => {
+        const restoreStk = deductedMats.length > 0 && document.getElementById('chkDelProjRestoreStk').checked;
+        const removeFin = linkedTxs.length > 0 && document.getElementById('chkDelProjRemoveFin').checked;
+
+        if (restoreStk) {
+          for (const mat of deductedMats) {
+            await restoreStockFromMaterial(mat);
+          }
+        }
+        if (removeFin) {
+          for (const tx of linkedTxs) {
+            if (tx.type === 'credito_usado' && tx.clientId) {
+              const cli = getClientById(tx.clientId);
+              if (cli) {
+                cli.creditBalance = Number(((Number(cli.creditBalance) || 0) + (Number(tx.amount) || 0)).toFixed(2));
+                await saveClient(cli, false);
+              }
+            }
+            await dbDelete('transactions', tx.id);
+          }
+          const delIds = new Set(linkedTxs.map((t) => t.id));
+          state.transactions = state.transactions.filter((t) => !delIds.has(t.id));
+        }
+
+        await dbDelete('projects', p.id);
+        state.projects = state.projects.filter((item) => item.id !== p.id);
+        await markDataChanged();
+        closeModal();
+        switchView('projects');
+        showToast('Peça excluída com limpeza dos vínculos!');
+      };
     });
 
     // Aba Clientes
@@ -5240,6 +6066,12 @@
       renderFinanceView();
     });
     document.getElementById('finTxList').addEventListener('click', async (e) => {
+      const editBtn = e.target.closest('[data-edit-tx]');
+      if (editBtn) {
+        const tx = state.transactions.find((t) => t.id === editBtn.dataset.editTx);
+        if (tx) openEditTransactionModal(tx);
+        return;
+      }
       const btn = e.target.closest('[data-del-tx]');
       if (!btn) return;
       const tx = state.transactions.find((t) => t.id === btn.dataset.delTx);
@@ -5263,6 +6095,10 @@
       if (tx && tx.projectId) {
         const proj = state.projects.find((p) => p.id === tx.projectId);
         if (proj) {
+          if (tx.materialId) {
+            const mat = (proj.materials || []).find((m) => m.id === tx.materialId || m.financeTxId === tx.id);
+            if (mat) mat.financeTxId = '';
+          }
           proj.depositPaid = getProjectPaidTotal(proj);
           await saveProject(proj, false);
         }
@@ -5280,11 +6116,14 @@
         hourlyRate: Number(document.getElementById('setHourlyRate').value) || 0,
         overheadPercent: Number(document.getElementById('setOverhead').value) || 0,
         profitMargin: Number(document.getElementById('setProfitMargin').value) || 0,
+        salesFeePercent: Math.min(90, Math.max(0, Number(document.getElementById('setSalesFee').value) || 0)),
         backupReminderDays: Math.max(1, Number(document.getElementById('setBackupDays').value) || 7),
         pixKey: document.getElementById('setPixKey').value.trim(),
         careDefault: document.getElementById('setCareDefault').value.trim()
       };
       await dbPut('settings', state.settings);
+      await markDataChanged();
+      renderSettingsView();
       showToast('Padrões salvos!');
     });
 
@@ -5344,6 +6183,7 @@
         if (!confirm('Excluir este modelo de mensagem?')) return;
         state.settings.messageTemplates = state.settings.messageTemplates.filter((t) => t.id !== delBtn.dataset.delTpl);
         await dbPut('settings', state.settings);
+        await markDataChanged();
         renderTemplatesList();
         showToast('Modelo excluído.');
       }
@@ -5382,6 +6222,34 @@
         state.inventory.push(converted);
       }
       await dbClear('yarns');
+    }
+
+    // Migra eventual sinal legado da v1.0 (depositPaid sem transação) uma única vez para que exclusões sempre zerem corretamente
+    for (const p of state.projects) {
+      if (!p.depositMigrated) {
+        const legacyPaid = Number(p.depositPaid) || 0;
+        const existingPays = state.transactions.filter(
+          (t) => (t.type === 'venda' || t.type === 'credito_usado') && t.projectId === p.id
+        );
+        if (legacyPaid > 0.01 && existingPays.length === 0) {
+          const tx = {
+            id: uid(),
+            type: 'venda',
+            date: p.createdAt ? new Date(p.createdAt).toISOString().slice(0, 10) : todayISO(),
+            amount: legacyPaid,
+            description: `Sinal migrado — ${p.name}`,
+            category: 'Venda / Encomenda',
+            paymentMethod: 'Pix',
+            projectId: p.id,
+            clientId: p.clientId || '',
+            createdAt: p.createdAt || Date.now()
+          };
+          await dbPut('transactions', tx);
+          state.transactions.unshift(tx);
+        }
+        p.depositMigrated = true;
+        await dbPut('projects', p);
+      }
     }
 
     const savedSettings = await dbGetAll('settings');
