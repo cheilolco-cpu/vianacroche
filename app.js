@@ -34,7 +34,7 @@
   // 2. BANCO DE DADOS LOCAL (IndexedDB v3 — migra v1/v2 automaticamente)
   // =========================================================================
   const DB_NAME = 'atelie_croche_db';
-  const DB_VERSION = 3;
+  const DB_VERSION = 4;
   let db = null;
 
   function openDB() {
@@ -58,6 +58,9 @@
           }
           if (!database.objectStoreNames.contains('transactions')) {
             database.createObjectStore('transactions', { keyPath: 'id' });
+          }
+          if (!database.objectStoreNames.contains('models')) {
+            database.createObjectStore('models', { keyPath: 'id' });
           }
           if (!database.objectStoreNames.contains('settings')) {
             database.createObjectStore('settings', { keyPath: 'key' });
@@ -245,6 +248,7 @@
 
   const state = {
     projects: [],
+    models: [],
     clients: [],
     inventory: [],
     transactions: [],
@@ -624,17 +628,22 @@
     return true;
   }
 
+  function getProjectQuantity(project) {
+    return Math.max(1, Math.floor(Number(project && project.quantity) || 1));
+  }
+
   function checkProjectPriceHikes(project) {
     const hikes = [];
     let totalDiff = 0;
+    const pQty = getProjectQuantity(project);
 
     for (const m of (project.materials || [])) {
       if (!m.stockItemId) continue;
       const stockItem = state.inventory.find((i) => i.id === m.stockItemId);
       if (!stockItem) continue;
       const stats = getStockStats(stockItem);
-      const qty = m.mode === 'weight' ? (Number(m.usedWeightGrams ?? m.qty) || 0) : (Number(m.qty) || 0);
-      const currentReplacement = qty * stats.latestRegularUnitPrice;
+      const unitQty = m.mode === 'weight' ? (Number(m.usedWeightGrams ?? m.qty) || 0) : (Number(m.qty) || 0);
+      const currentReplacement = unitQty * stats.latestRegularUnitPrice;
       const currentQuote = Number(m.quoteCost ?? m.totalCost) || 0;
       const diff = currentReplacement - currentQuote;
 
@@ -646,7 +655,7 @@
           currentReplacement,
           diff
         });
-        totalDiff += diff;
+        totalDiff += diff * pQty;
       }
     }
 
@@ -684,16 +693,20 @@
   }
 
   function calculatePricing(project) {
-    const totalMs = getProjectTotalMs(project);
+    const quantity = getProjectQuantity(project);
+    const rawMs = getProjectTotalMs(project);
+    const timeMode = project.timeMode === 'total' ? 'total' : 'unit';
+    const totalMs = (quantity > 1 && timeMode === 'unit') ? rawMs * quantity : rawMs;
     const hours = totalMs / 3600000;
 
-    // realMaterialsCost = quanto você realmente pagou (valor promocional se comprou em promoção)
-    // quoteMaterialsCost = valor comum (fora de promoção) usado no orçamento para cliente
-    const realMaterialsCost = (project.materials || []).reduce((acc, m) => acc + (Number(m.totalCost) || 0), 0);
-    const quoteMaterialsCost = (project.materials || []).reduce(
+    // Materiais são sempre cadastrados por 1 unidade e multiplicados pela quantidade da peça
+    const unitRealMaterialsCost = (project.materials || []).reduce((acc, m) => acc + (Number(m.totalCost) || 0), 0);
+    const unitQuoteMaterialsCost = (project.materials || []).reduce(
       (acc, m) => acc + (Number(m.quoteCost ?? m.totalCost) || 0),
       0
     );
+    const realMaterialsCost = unitRealMaterialsCost * quantity;
+    const quoteMaterialsCost = unitQuoteMaterialsCost * quantity;
     const promoSavings = Math.max(0, quoteMaterialsCost - realMaterialsCost);
 
     const hourlyRate = Number(project.hourlyRate) || 0;
@@ -724,6 +737,8 @@
       hasOverride = true;
     }
 
+    const unitSuggestedPrice = suggestedPrice / quantity;
+    const unitFinalPrice = finalPrice / quantity;
     const salesFeeAmount = finalPrice * (salesFeePct / 100);
     const discountAmount = suggestedPrice - finalPrice; // > 0 desconto, < 0 acréscimo
     const effectiveDiscountPct = suggestedPrice > 0.001 ? ((suggestedPrice - finalPrice) / suggestedPrice) * 100 : 0;
@@ -735,8 +750,13 @@
     const balanceDue = Math.max(0, finalPrice - depositPaid);
 
     return {
+      quantity,
+      timeMode,
+      rawMs,
       totalMs,
       hours,
+      unitRealMaterialsCost,
+      unitQuoteMaterialsCost,
       realMaterialsCost,
       quoteMaterialsCost,
       promoSavings,
@@ -750,7 +770,9 @@
       salesFeeAmount,
       realProfitTotal,
       suggestedPrice,
+      unitSuggestedPrice,
       finalPrice,
+      unitFinalPrice,
       hasOverride,
       discountMode,
       discountAmount,
@@ -826,6 +848,15 @@
     if (trackChange) await markDataChanged();
   }
 
+  async function saveModel(model, trackChange = true) {
+    model.updatedAt = Date.now();
+    await dbPut('models', model);
+    const idx = state.models.findIndex((m) => m.id === model.id);
+    if (idx >= 0) state.models[idx] = model;
+    else state.models.unshift(model);
+    if (trackChange) await markDataChanged();
+  }
+
   async function saveClient(client, trackChange = true) {
     client.updatedAt = Date.now();
     await dbPut('clients', client);
@@ -870,10 +901,20 @@
       : '';
     const careText = includeCare ? (project.careInstructions || state.settings.careDefault || '').trim() : '';
 
+    const qty = c.quantity;
+    const baseName = (project.name || 'Peça de Crochê').trim();
+    const usesQtdVar = String(templateBody || '').includes('{qtd}');
+    const pecaLabel = qty > 1 && !usesQtdVar ? `${qty}× ${baseName}` : baseName;
+    const valorLabel = qty > 1 && !String(templateBody || '').includes('{valor_unit}')
+      ? `${formatBRL(c.finalPrice)} (${qty}× ${formatBRL(c.unitFinalPrice)})`
+      : formatBRL(c.finalPrice);
+
     const vars = {
       cliente: (project.clientName || (linkedClient ? linkedClient.name : '') || 'cliente').trim(),
-      peca: (project.name || 'Peça de Crochê').trim(),
-      valor: formatBRL(c.finalPrice),
+      peca: pecaLabel,
+      qtd: `${qty} ${qty === 1 ? 'unidade' : 'unidades'}`,
+      valor_unit: formatBRL(c.unitFinalPrice),
+      valor: valorLabel,
       desconto: c.discountAmount > 0.01 ? `${c.effectiveDiscountPct.toFixed(1).replace('.', ',')}% (${formatBRL(c.discountAmount)})` : '',
       sinal: c.depositPaid > 0 ? formatBRL(c.depositPaid) : '',
       saldo: formatBRL(c.balanceDue),
@@ -1027,6 +1068,9 @@
       </div>
     `;
 
+    const modelsBadgeEl = document.getElementById('modelsCountBadge');
+    if (modelsBadgeEl) modelsBadgeEl.textContent = state.models.length;
+
     document.getElementById('statusChips').innerHTML = STATUS_LIST.map((st) => `
       <button class="chip ${state.filterStatus === st ? 'active' : ''}" data-status="${escapeHtml(st)}">
         ${escapeHtml(st)}
@@ -1082,6 +1126,7 @@
             <h3 class="project-name">${escapeHtml(p.name)}</h3>
             <div style="display:flex; gap:5px; flex-wrap:wrap;">
               <span class="status-pill ${slugStatus(p.status)}">${escapeHtml(p.status)}</span>
+              ${calc.quantity > 1 ? `<span class="status-pill blue">×${calc.quantity} un</span>` : ''}
               ${isRunning ? '<span class="status-pill" style="background:var(--sage);color:#fff;">● Cronometrando</span>' : ''}
               ${calc.promoSavings > 0.04 ? `<span class="status-pill promo">🏷️ +${formatBRL(calc.promoSavings)} promo</span>` : ''}
               ${hikes.hikes.length > 0 ? '<span class="status-pill up">▲ Material subiu</span>' : ''}
@@ -1363,24 +1408,28 @@
     return mat.mode === 'weight' ? (Number(mat.usedWeightGrams ?? mat.qty) || 0) : (Number(mat.qty) || 0);
   }
 
-  function getMaterialDeductedQty(mat) {
+  function getMaterialTotalQty(mat, project) {
+    return Number((getMaterialQty(mat) * getProjectQuantity(project)).toFixed(4));
+  }
+
+  function getMaterialDeductedQty(mat, project = null) {
     if (!mat || !mat.stockItemId) return 0;
     if (Array.isArray(mat.allocations) && mat.allocations.length > 0) {
       return mat.allocations.reduce((s, a) => s + (Number(a.qty) || 0), 0);
     }
-    return mat.deductedFromStock ? getMaterialQty(mat) : 0;
+    return mat.deductedFromStock ? (project ? getMaterialTotalQty(mat, project) : getMaterialQty(mat)) : 0;
   }
 
-  function getMaterialShortfallQty(mat) {
+  function getMaterialShortfallQty(mat, project = null) {
     if (!mat || !mat.stockItemId) return 0;
-    const total = getMaterialQty(mat);
-    const deducted = getMaterialDeductedQty(mat);
+    const total = project ? getMaterialTotalQty(mat, project) : getMaterialQty(mat);
+    const deducted = getMaterialDeductedQty(mat, project);
     const rem = Math.max(0, Number((total - deducted).toFixed(4)));
     return rem > 0.0001 ? rem : 0;
   }
 
   function getPendingStockMaterials(project) {
-    return (project.materials || []).filter((m) => m.stockItemId && getMaterialShortfallQty(m) > 0.0001);
+    return (project.materials || []).filter((m) => m.stockItemId && getMaterialShortfallQty(m, project) > 0.0001);
   }
 
   function getDeductedStockMaterials(project) {
@@ -1505,22 +1554,28 @@
     renderPendingDeductBanner(p);
     renderSelectedStockBox();
 
+    const pQty = getProjectQuantity(p);
     const mats = p.materials || [];
-    const totalQuote = mats.reduce((acc, m) => acc + (Number(m.quoteCost ?? m.totalCost) || 0), 0);
-    document.getElementById('materialsTotalBadge').textContent = formatBRL(totalQuote);
+    const totalQuote = mats.reduce((acc, m) => acc + (Number(m.quoteCost ?? m.totalCost) || 0) * pQty, 0);
+    document.getElementById('materialsTotalBadge').textContent = pQty > 1
+      ? `${formatBRL(totalQuote)} (×${pQty})`
+      : formatBRL(totalQuote);
 
     const listEl = document.getElementById('materialsList');
     if (mats.length === 0) {
-      listEl.innerHTML = '<div class="item-sub">Nenhum material adicionado nesta peça. Use "Puxar do Estoque" para dar baixa automática!</div>';
+      listEl.innerHTML = '<div class="item-sub">Nenhum material adicionado nesta peça. Cadastre os materiais para 1 unidade — se a encomenda tiver várias peças, o app multiplica tudo automaticamente!</div>';
       return;
     }
 
     listEl.innerHTML = mats.map((m) => {
-      const qtyVal = getMaterialQty(m);
+      const unitQtyVal = getMaterialQty(m);
+      const totalQtyVal = getMaterialTotalQty(m, p);
       const unitT = m.mode === 'weight' ? 'g' : 'un';
-      let detail = m.mode === 'weight' ? `${qtyVal}g usados` : `${qtyVal} un`;
-      const deductedQty = getMaterialDeductedQty(m);
-      const shortfallQty = getMaterialShortfallQty(m);
+      let detail = pQty > 1
+        ? `${formatQty(unitQtyVal, unitT)}/un × ${pQty} = ${formatQty(totalQtyVal, unitT)}`
+        : (m.mode === 'weight' ? `${unitQtyVal}g usados` : `${unitQtyVal} un`);
+      const deductedQty = getMaterialDeductedQty(m, p);
+      const shortfallQty = getMaterialShortfallQty(m, p);
       const isPartial = Boolean(m.stockItemId && deductedQty > 0.0001 && shortfallQty > 0.0001);
 
       if (m.stockItemId) {
@@ -1540,8 +1595,8 @@
         detail += m.financeTxId ? ' · 💰 No Financeiro' : ' · Avulso';
       }
 
-      const realC = Number(m.totalCost) || 0;
-      const quoteC = Number(m.quoteCost ?? m.totalCost) || 0;
+      const realC = (Number(m.totalCost) || 0) * pQty;
+      const quoteC = (Number(m.quoteCost ?? m.totalCost) || 0) * pQty;
       const diff = quoteC - realC;
       let extraLine = '';
       if (isPartial) {
@@ -1626,8 +1681,10 @@
     document.getElementById('selStockInfo').innerHTML =
       `Saldo: <strong>${formatQty(stats.totalRemaining, item.unitType)}</strong> · ${priceInfo}` +
       (stats.status === 'out' ? ' · <span style="color:var(--danger);font-weight:700;">EM FALTA</span>' : '');
-    document.getElementById('selStockUseLabel').textContent =
-      item.unitType === 'g' ? 'Gramas usadas nesta peça (g)' : 'Unidades usadas nesta peça';
+    const pQty = p ? getProjectQuantity(p) : 1;
+    document.getElementById('selStockUseLabel').textContent = item.unitType === 'g'
+      ? (pQty > 1 ? `Gramas usadas em 1 unidade (g) — será multiplicado × ${pQty}` : 'Gramas usadas nesta peça (g)')
+      : (pQty > 1 ? `Unidades usadas em 1 peça — será multiplicado × ${pQty}` : 'Unidades usadas nesta peça');
 
     updateStockUsePreview();
   }
@@ -1637,14 +1694,19 @@
     const previewEl = document.getElementById('selStockPreviewCost');
     if (!item) return;
 
-    const qty = Number(document.getElementById('selStockUseQty').value) || 0;
-    if (qty <= 0) {
-      previewEl.textContent = 'Informe a quantidade para ver o custo real e o valor de orçamento.';
+    const p = getCurrentProject();
+    const pQty = p ? getProjectQuantity(p) : 1;
+    const perUnitQty = Number(document.getElementById('selStockUseQty').value) || 0;
+    if (perUnitQty <= 0) {
+      previewEl.textContent = 'Informe a quantidade para 1 unidade para ver o custo real e o valor de orçamento.';
       return;
     }
 
-    const sim = simulateFifoConsumption(item, qty);
-    let txt = `Orçamento cliente: <strong>${formatBRL(sim.regularCost)}</strong>`;
+    const totalNeed = Number((perUnitQty * pQty).toFixed(4));
+    const sim = simulateFifoConsumption(item, totalNeed);
+    let txt = pQty > 1
+      ? `Total p/ ${pQty} peças (${formatQty(totalNeed, item.unitType)}): <strong>${formatBRL(sim.regularCost)}</strong> (${formatBRL(sim.regularCost / pQty)}/un)`
+      : `Orçamento cliente: <strong>${formatBRL(sim.regularCost)}</strong>`;
     if (sim.promoSavings > 0.04) {
       txt += ` · Custo real pago: <strong>${formatBRL(sim.realCost)}</strong> · <span style="color:var(--purple);font-weight:700;">🏷️ +${formatBRL(sim.promoSavings)} lucro da promoção</span>`;
     } else if (Math.abs(sim.replacementCost - sim.regularCost) > 0.04) {
@@ -1703,22 +1765,50 @@
     if (!p) return;
     const c = calculatePricing(p);
 
-    let heroLabel = 'Preço de Venda Sugerido';
+    let heroLabel = c.quantity > 1
+      ? `Preço Total (${c.quantity} un · ${formatBRL(c.unitFinalPrice)} / un)`
+      : 'Preço de Venda Sugerido';
     if (c.hasOverride && c.discountAmount > 0.01) {
-      heroLabel = `Valor Final com Desconto (Sugerido: ${formatBRL(c.suggestedPrice)})`;
+      heroLabel = c.quantity > 1
+        ? `Total c/ Desconto (${c.quantity} un · ${formatBRL(c.unitFinalPrice)} / un)`
+        : `Valor Final com Desconto (Sugerido: ${formatBRL(c.suggestedPrice)})`;
     } else if (c.hasOverride) {
-      heroLabel = `Valor Final Fechado (Sugerido: ${formatBRL(c.suggestedPrice)})`;
+      heroLabel = c.quantity > 1
+        ? `Total Fechado (${c.quantity} un · ${formatBRL(c.unitFinalPrice)} / un)`
+        : `Valor Final Fechado (Sugerido: ${formatBRL(c.suggestedPrice)})`;
     }
 
     document.getElementById('priceHeroLabel').textContent = heroLabel;
     document.getElementById('priceSuggested').textContent = formatBRL(c.finalPrice);
     document.getElementById('priceBreakdown').innerHTML = `
-      <div>Materiais (orç.): <strong>${formatBRL(c.quoteMaterialsCost)}</strong></div>
+      <div>Materiais${c.quantity > 1 ? ` (×${c.quantity})` : ' (orç.)'}: <strong>${formatBRL(c.quoteMaterialsCost)}</strong></div>
       <div>Mão de obra (${c.hours.toFixed(2)}h): <strong>${formatBRL(c.laborCost)}</strong></div>
       <div>Custos fixos (${p.overheadPercent || 0}%): <strong>${formatBRL(c.overheadCost)}</strong></div>
       <div>Lucro (${p.profitMargin || 0}%): <strong>${formatBRL(c.profitValue)}</strong></div>
       ${c.salesFeePct > 0 ? `<div style="grid-column:1/-1;">Taxa venda/cartão (${c.salesFeePct}% por fora): <strong>${formatBRL(c.salesFeeAmount)}</strong> · Líquido recebido: <strong>${formatBRL(c.finalPrice - c.salesFeeAmount)}</strong></div>` : ''}
     `;
+
+    // Sincroniza bloco de quantidade na aba Preço
+    const qtyInp = document.getElementById('inpProjectQty');
+    if (qtyInp && document.activeElement !== qtyInp) qtyInp.value = c.quantity;
+    const qtyHint = document.getElementById('qtyUnitHint');
+    if (qtyHint) {
+      qtyHint.innerHTML = c.quantity > 1
+        ? `<strong>${formatBRL(c.unitFinalPrice)}</strong> / un × ${c.quantity} = <strong>${formatBRL(c.finalPrice)}</strong>`
+        : '1 unidade (altere para ×3, ×5, ×10... em pedidos repetidos)';
+    }
+    const timeModeRow = document.getElementById('qtyTimeModeRow');
+    if (timeModeRow) {
+      timeModeRow.classList.toggle('hidden', c.quantity <= 1);
+      const chkTime = document.getElementById('chkTimePerUnit');
+      if (chkTime) chkTime.checked = c.timeMode !== 'total';
+      const lblTime = document.getElementById('lblTimePerUnit');
+      if (lblTime) {
+        lblTime.textContent = c.timeMode !== 'total'
+          ? `Tempo registrado (${formatShortDuration(c.rawMs)}) é de 1 unidade → total ${formatShortDuration(c.totalMs)}`
+          : `Tempo registrado (${formatShortDuration(c.rawMs)}) já é das ${c.quantity} peças juntas`;
+      }
+    }
 
     const discEl = document.getElementById('priceDiscountHighlight');
     if (discEl) {
@@ -2105,6 +2195,7 @@
       ` : ''}
 
       <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:14px;">
+        ${st.projects.length > 0 ? '<button id="btnCliMultiSale" class="btn btn-primary btn-xs">🛍️ Fechar Venda / Pacote</button>' : ''}
         <button id="btnCliAdjustCredit" class="btn btn-blue btn-xs">💳 Ajustar Saldo/Crédito</button>
         <button id="btnCliNewProj" class="btn btn-sage btn-xs">+ Nova Peça</button>
         ${fresh.phone ? `<a class="btn btn-secondary btn-xs" href="${escapeHtml(buildWhatsUrl(fresh.phone))}" target="_blank" rel="noopener">💬 WhatsApp</a>` : ''}
@@ -2118,7 +2209,7 @@
           return `
             <div class="item-row" style="cursor:pointer;" data-jump-proj="${escapeHtml(p.id)}">
               <div class="item-info">
-                <div class="item-title">${escapeHtml(p.name)} <span class="status-pill ${slugStatus(p.status)}">${escapeHtml(p.status)}</span></div>
+                <div class="item-title">${calc.quantity > 1 ? `<span class="status-pill blue">×${calc.quantity}</span> ` : ''}${escapeHtml(p.name)} <span class="status-pill ${slugStatus(p.status)}">${escapeHtml(p.status)}</span></div>
                 <div class="item-sub">Valor: ${formatBRL(calc.finalPrice)} · Pago: ${formatBRL(calc.depositPaid)}${calc.balanceDue > 0.04 ? ` · Falta: ${formatBRL(calc.balanceDue)}` : ''}</div>
               </div>
               <span style="color:var(--primary);font-weight:700;">›</span>
@@ -2139,6 +2230,8 @@
       openNewProjectModal(fresh.id);
     };
     document.getElementById('btnCliAdjustCredit').onclick = () => openClientCreditModal(fresh);
+    const btnCliMs = document.getElementById('btnCliMultiSale');
+    if (btnCliMs) btnCliMs.onclick = () => openMultiSaleModal(fresh.id);
     document.querySelectorAll('[data-jump-proj]').forEach((row) => {
       row.onclick = () => {
         closeModal();
@@ -2739,12 +2832,21 @@
     };
 
     openModal(`
-      <h3 style="margin:0 0 12px;">Nova Peça de Crochê</h3>
+      <h3 style="margin:0 0 10px;">Nova Peça de Crochê</h3>
+      ${state.models.length > 0 ? `
+        <button id="btnPickModelInNewProj" type="button" class="btn btn-sage btn-sm btn-block" style="margin-bottom:12px;">
+          ⭐ Puxar de um Modelo Pronto (${state.models.length} no catálogo)
+        </button>
+      ` : ''}
       <div class="form-group">
         <label for="newProjName">Nome da Peça *</label>
-        <input id="newProjName" type="text" placeholder="Ex: Bolsa Tiracolo Fio de Malha" autofocus />
+        <input id="newProjName" type="text" placeholder="Ex: Bolsa Tiracolo / Chaveiro Estrela" autofocus />
       </div>
       <div class="form-grid">
+        <div class="form-group">
+          <label for="newProjQty">Quantidade (× peças)</label>
+          <input id="newProjQty" type="number" min="1" step="1" value="1" />
+        </div>
         <div class="form-group">
           <label for="newProjStatus">Status inicial</label>
           <select id="newProjStatus">
@@ -2754,7 +2856,7 @@
             <option value="Pronta entrega">Pronta entrega</option>
           </select>
         </div>
-        <div class="form-group">
+        <div class="form-group full">
           <label for="newProjNeedle">Agulha (mm)</label>
           <input id="newProjNeedle" type="text" placeholder="Ex: 5.5 mm" />
         </div>
@@ -2773,6 +2875,10 @@
     `);
 
     document.getElementById('btnCancelModal').onclick = closeModal;
+    const btnPickMod = document.getElementById('btnPickModelInNewProj');
+    if (btnPickMod) {
+      btnPickMod.onclick = () => openModelsLibraryModal(preselectClientId);
+    }
     document.getElementById('btnNewClientFromProj').onclick = () => {
       const savedName = document.getElementById('newProjName').value;
       const savedStatus = document.getElementById('newProjStatus').value;
@@ -2794,6 +2900,8 @@
       const newProject = {
         id: uid(),
         name,
+        quantity: Math.max(1, Math.floor(Number(document.getElementById('newProjQty').value) || 1)),
+        timeMode: 'unit',
         status: document.getElementById('newProjStatus').value,
         needleMm: document.getElementById('newProjNeedle').value.trim(),
         clientId: linked ? linked.id : '',
@@ -4033,7 +4141,7 @@
 
   function openTemplateModal(editTpl = null) {
     const isEdit = Boolean(editTpl);
-    const vars = ['{cliente}', '{peca}', '{valor}', '{desconto}', '{sinal}', '{saldo}', '{entrega}', '{material}', '{dimensoes}', '{endereco}', '{pix}', '{cuidados}'];
+    const vars = ['{cliente}', '{peca}', '{qtd}', '{valor_unit}', '{valor}', '{desconto}', '{sinal}', '{saldo}', '{entrega}', '{material}', '{dimensoes}', '{endereco}', '{pix}', '{cuidados}'];
 
     openModal(`
       <h3 style="margin:0 0 12px;">${isEdit ? 'Editar Modelo de Mensagem' : 'Novo Modelo de Mensagem'}</h3>
@@ -4228,21 +4336,23 @@
     const item = state.inventory.find((i) => i.id === state.selectedStockItemId);
     if (!p || !item) return;
 
-    const qty = Number(document.getElementById('selStockUseQty').value);
-    if (!qty || qty <= 0) return showToast('Informe a quantidade usada.');
+    const perUnitQty = Number(document.getElementById('selStockUseQty').value);
+    if (!perUnitQty || perUnitQty <= 0) return showToast('Informe a quantidade usada.');
 
+    const pQty = getProjectQuantity(p);
+    const totalNeed = Number((perUnitQty * pQty).toFixed(4));
     const deduct = document.getElementById('chkDeductStock').checked;
-    const sim = simulateFifoConsumption(item, qty);
+    const sim = simulateFifoConsumption(item, totalNeed);
 
     let appliedAllocs = [];
     let deductedQty = 0;
-    let shortfallQty = qty;
+    let shortfallQty = totalNeed;
 
     if (deduct && sim.allocations.length > 0) {
       await applyStockDeduction(item, sim.allocations);
       appliedAllocs = sim.allocations;
       deductedQty = appliedAllocs.reduce((s, a) => s + (Number(a.qty) || 0), 0);
-      shortfallQty = Math.max(0, Number((qty - deductedQty).toFixed(4)));
+      shortfallQty = Math.max(0, Number((totalNeed - deductedQty).toFixed(4)));
     }
 
     const mat = {
@@ -4250,16 +4360,16 @@
       name: item.colorLot ? `${item.name} (${item.colorLot})` : item.name,
       category: item.category,
       mode: item.unitType === 'g' ? 'weight' : 'unit',
-      qty,
-      usedWeightGrams: item.unitType === 'g' ? qty : undefined,
+      qty: perUnitQty,
+      usedWeightGrams: item.unitType === 'g' ? perUnitQty : undefined,
       unitPrice: sim.latestUnitPrice,
       regularUnitPrice: sim.latestRegularUnitPrice,
-      totalCost: sim.realCost,        // Custo real pago (PEPS)
-      quoteCost: sim.regularCost,     // Valor comum (fora de promoção) para orçamento
+      totalCost: sim.realCost / pQty,        // Custo real pago por 1 unidade (PEPS)
+      quoteCost: sim.regularCost / pQty,     // Valor comum por 1 unidade para orçamento
       stockItemId: item.id,
       deductedFromStock: deduct && deductedQty > 0 && shortfallQty <= 0.0001,
       deductedQty: Number(deductedQty.toFixed(4)),
-      shortfallQty: deduct ? shortfallQty : qty,
+      shortfallQty: deduct ? shortfallQty : totalNeed,
       allocations: appliedAllocs
     };
 
@@ -4283,7 +4393,8 @@
 
   async function deductSingleMaterial(project, mat, silent = false) {
     if (!mat || !mat.stockItemId) return { ok: false, reason: 'invalid' };
-    const needed = getMaterialShortfallQty(mat);
+    const pQty = getProjectQuantity(project);
+    const needed = getMaterialShortfallQty(mat, project);
     if (needed <= 0.0001) return { ok: false, reason: 'already' };
 
     const stockItem = state.inventory.find((i) => i.id === mat.stockItemId);
@@ -4308,7 +4419,7 @@
       else mergedAllocs.push({ ...a });
     }
 
-    const totalQty = getMaterialQty(mat);
+    const totalQty = getMaterialTotalQty(mat, project);
     const totalDeducted = mergedAllocs.reduce((s, a) => s + (Number(a.qty) || 0), 0);
     const newShortfall = Math.max(0, Number((totalQty - totalDeducted).toFixed(4)));
 
@@ -4322,11 +4433,11 @@
     mat.deductedQty = Number(totalDeducted.toFixed(4));
     mat.shortfallQty = newShortfall;
     mat.deductedFromStock = newShortfall <= 0.0001;
-    mat.totalCost = allocRealCost + newShortfall * sim.latestUnitPrice;
+    mat.totalCost = (allocRealCost + newShortfall * sim.latestUnitPrice) / pQty;
     mat.unitPrice = sim.latestUnitPrice;
     mat.regularUnitPrice = sim.latestRegularUnitPrice;
     if (!mat.quoteCost || mat.quoteCost <= 0) {
-      mat.quoteCost = allocRegCost + newShortfall * sim.latestRegularUnitPrice;
+      mat.quoteCost = (allocRegCost + newShortfall * sim.latestRegularUnitPrice) / pQty;
     }
 
     if (!silent) {
@@ -4383,7 +4494,7 @@
       await restoreStockFromMaterial(mat);
       mat.deductedFromStock = false;
       mat.deductedQty = 0;
-      mat.shortfallQty = getMaterialQty(mat);
+      mat.shortfallQty = getMaterialTotalQty(mat, project);
       mat.allocations = [];
       reverted++;
     }
@@ -4407,8 +4518,8 @@
     if (pending.length === 0) return;
 
     const previewItems = pending.slice(0, 5).map((m) => {
-      const qtyVal = m.mode === 'weight' ? (m.usedWeightGrams ?? m.qty) : m.qty;
-      const unitStr = m.mode === 'weight' ? `${qtyVal}g` : `${qtyVal} un`;
+      const shVal = getMaterialShortfallQty(m, project);
+      const unitStr = formatQty(shVal, m.mode === 'weight' ? 'g' : 'un');
       return `<li><strong>${escapeHtml(m.name)}</strong> (${escapeHtml(unitStr)})</li>`;
     }).join('');
     const moreTxt = pending.length > 5 ? `<li style="color:var(--text-muted);">... e mais ${pending.length - 5} item(ns)</li>` : '';
@@ -4618,13 +4729,14 @@
         item.financeTxId = txId;
       }
     } else if (launchFin && item.totalCost > 0) {
+      const pQty = getProjectQuantity(p);
       const txId = uid();
       await saveTransaction({
         id: txId,
         type: 'compra_estoque',
         date: buyDate,
-        amount: Number(item.totalCost.toFixed(2)),
-        description: `Material avulso: ${name} (${p.name})`,
+        amount: Number((item.totalCost * pQty).toFixed(2)),
+        description: `Material avulso${pQty > 1 ? ` (×${pQty})` : ''}: ${name} (${p.name})`,
         category,
         paymentMethod: payMethod,
         projectId: p.id,
@@ -4969,25 +5081,27 @@
         mat.qty = newQty;
         if (mat.mode === 'weight') mat.usedWeightGrams = newQty;
 
+        const pQty = getProjectQuantity(project);
+        const totalNeed = Number((newQty * pQty).toFixed(4));
         if (stockItem) {
-          const sim = simulateFifoConsumption(stockItem, newQty);
+          const sim = simulateFifoConsumption(stockItem, totalNeed);
           if (hadDeduction && sim.allocations.length > 0) {
             await applyStockDeduction(stockItem, sim.allocations);
             const dedQ = sim.allocations.reduce((s, a) => s + (Number(a.qty) || 0), 0);
-            const shQ = Math.max(0, Number((newQty - dedQ).toFixed(4)));
+            const shQ = Math.max(0, Number((totalNeed - dedQ).toFixed(4)));
             mat.allocations = sim.allocations;
             mat.deductedQty = Number(dedQ.toFixed(4));
             mat.shortfallQty = shQ;
             mat.deductedFromStock = shQ <= 0.0001;
           } else {
-            mat.shortfallQty = newQty;
+            mat.shortfallQty = totalNeed;
             mat.deductedQty = 0;
             mat.deductedFromStock = false;
           }
-          mat.totalCost = sim.realCost;
+          mat.totalCost = sim.realCost / pQty;
           mat.unitPrice = sim.latestUnitPrice;
           mat.regularUnitPrice = sim.latestRegularUnitPrice;
-          mat.quoteCost = manualQuoteRaw !== '' ? Math.max(0, Number(manualQuoteRaw) || 0) : sim.regularCost;
+          mat.quoteCost = manualQuoteRaw !== '' ? Math.max(0, Number(manualQuoteRaw) || 0) : (sim.regularCost / pQty);
         } else {
           const ratio = curQty > 0 ? newQty / curQty : 1;
           mat.totalCost = (Number(mat.totalCost) || 0) * ratio;
@@ -5248,6 +5362,1073 @@
     };
   }
 
+  async function updateProjectQuantity(project, rawQty) {
+    if (!project) return;
+    const newQty = Math.max(1, Math.floor(Number(rawQty) || 1));
+    const oldQty = getProjectQuantity(project);
+    if (newQty === oldQty) return;
+
+    project.quantity = newQty;
+    if (!project.timeMode) project.timeMode = 'unit';
+
+    let restoredExcessCount = 0;
+    let pendingExtraCount = 0;
+
+    for (const mat of (project.materials || [])) {
+      if (!mat.stockItemId) continue;
+      const newTotalNeed = getMaterialTotalQty(mat, project);
+      const curDeducted = getMaterialDeductedQty(mat, project);
+
+      if (curDeducted > newTotalNeed + 0.0001) {
+        // Reduziu quantidade abaixo do que já estava baixado: estorna e rebaixa exatamente o necessário
+        const stockItem = state.inventory.find((i) => i.id === mat.stockItemId);
+        await restoreStockFromMaterial(mat);
+        mat.allocations = [];
+        mat.deductedQty = 0;
+        mat.deductedFromStock = false;
+
+        if (stockItem && project.status !== 'Em orçamento') {
+          const sim = simulateFifoConsumption(stockItem, newTotalNeed);
+          if (sim.allocations.length > 0) {
+            await applyStockDeduction(stockItem, sim.allocations);
+            const dedQ = sim.allocations.reduce((s, a) => s + (Number(a.qty) || 0), 0);
+            const shQ = Math.max(0, Number((newTotalNeed - dedQ).toFixed(4)));
+            mat.allocations = sim.allocations;
+            mat.deductedQty = Number(dedQ.toFixed(4));
+            mat.shortfallQty = shQ;
+            mat.deductedFromStock = shQ <= 0.0001;
+          }
+        } else {
+          mat.shortfallQty = newTotalNeed;
+        }
+        restoredExcessCount++;
+      } else if (curDeducted > 0.0001 && newTotalNeed > curDeducted + 0.0001) {
+        // Aumentou quantidade com baixa parcial existente: marca diferença pendente para completar
+        mat.shortfallQty = Math.max(0, Number((newTotalNeed - curDeducted).toFixed(4)));
+        mat.deductedFromStock = false;
+        pendingExtraCount++;
+      } else {
+        mat.shortfallQty = newTotalNeed;
+      }
+    }
+
+    await saveProject(project);
+    renderPricingTab();
+    renderMaterialsTab();
+
+    if (restoredExcessCount > 0) {
+      showToast(`Quantidade: ×${newQty} — excesso devolvido ao estoque!`);
+    } else if (pendingExtraCount > 0) {
+      showToast(`Quantidade: ×${newQty} — complete a baixa do restante na aba Materiais.`);
+    }
+  }
+
+  // =========================================================================
+  // 17B. BIBLIOTECA DE MODELOS PRONTOS (CATÁLOGO REUTILIZÁVEL — BOM)
+  // =========================================================================
+  function evaluateModelPricing(model) {
+    let realMaterialsCost = 0;
+    let quoteMaterialsCost = 0;
+    let updatedCount = 0;
+
+    const resolvedMaterials = (model.materials || []).map((m) => {
+      const unitQty = m.mode === 'weight' ? (Number(m.usedWeightGrams ?? m.qty) || 0) : (Number(m.qty) || 0);
+      if (m.stockItemId) {
+        const stk = state.inventory.find((i) => i.id === m.stockItemId);
+        if (stk) {
+          const stats = getStockStats(stk);
+          const freshReal = unitQty * stats.latestUnitPrice;
+          const freshQuote = unitQty * stats.latestRegularUnitPrice;
+          if (Math.abs(freshQuote - (Number(m.quoteCost ?? m.totalCost) || 0)) > 0.04) {
+            updatedCount++;
+          }
+          realMaterialsCost += freshReal;
+          quoteMaterialsCost += freshQuote;
+          return {
+            ...m,
+            name: stk.colorLot ? `${stk.name} (${stk.colorLot})` : stk.name,
+            category: stk.category,
+            unitPrice: stats.latestUnitPrice,
+            regularUnitPrice: stats.latestRegularUnitPrice,
+            totalCost: freshReal,
+            quoteCost: freshQuote
+          };
+        }
+      }
+      const rc = Number(m.totalCost) || 0;
+      const qc = Number(m.quoteCost ?? m.totalCost) || 0;
+      realMaterialsCost += rc;
+      quoteMaterialsCost += qc;
+      return { ...m };
+    });
+
+    const durationMs = Math.max(0, Number(model.avgDurationMs) || 0);
+    const hours = durationMs / 3600000;
+    const hourlyRate = Number(model.hourlyRate ?? state.settings.hourlyRate) || 0;
+    const laborCost = hours * hourlyRate;
+    const subtotal = quoteMaterialsCost + laborCost;
+    const overheadPct = Number(model.overheadPercent ?? state.settings.overheadPercent) || 0;
+    const overheadCost = subtotal * (overheadPct / 100);
+    const totalCost = subtotal + overheadCost;
+    const profitPct = Number(model.profitMargin ?? state.settings.profitMargin) || 0;
+    const profitValue = totalCost * (profitPct / 100);
+    const priceBeforeFee = totalCost + profitValue;
+    const salesFeePct = Math.min(90, Math.max(0, Number(model.salesFeePercent ?? state.settings.salesFeePercent) || 0));
+    const suggestedUnitPrice = salesFeePct > 0 ? priceBeforeFee / (1 - salesFeePct / 100) : priceBeforeFee;
+
+    return {
+      resolvedMaterials,
+      realMaterialsCost,
+      quoteMaterialsCost,
+      laborCost,
+      suggestedUnitPrice,
+      durationMs,
+      updatedCount
+    };
+  }
+
+  function openSaveModelModal(project) {
+    if (!project) return;
+    const pQty = getProjectQuantity(project);
+    const rawMs = getProjectTotalMs(project);
+    const unitMs = (pQty > 1 && project.timeMode === 'total') ? Math.round(rawMs / pQty) : rawMs;
+    const totalMin = Math.round(unitMs / 60000);
+    const initH = Math.floor(totalMin / 60);
+    const initM = totalMin % 60;
+    const linkedModel = project.modelId ? state.models.find((m) => m.id === project.modelId) : null;
+
+    openModal(`
+      <h3 style="margin:0 0 6px;">⭐ Salvar como Modelo Pronto</h3>
+      <p class="item-sub" style="margin:0 0 12px;">
+        Salva materiais (de 1 unidade), receita, foto e tempo médio para você puxar em segundos sempre que receber uma nova encomenda desta peça.
+      </p>
+      <div class="form-grid">
+        <div class="form-group full">
+          <label for="modName">Nome do Modelo *</label>
+          <input id="modName" type="text" value="${escapeHtml(linkedModel ? linkedModel.name : project.name)}" placeholder="Ex: Chaveiro Estrela c/ Chocolate" autofocus />
+        </div>
+        <div class="form-group">
+          <label for="modHours">Tempo médio de 1 un (Horas)</label>
+          <input id="modHours" type="number" min="0" value="${initH}" />
+        </div>
+        <div class="form-group">
+          <label for="modMinutes">Minutos</label>
+          <input id="modMinutes" type="number" min="0" max="59" value="${initM}" />
+        </div>
+        <div class="form-group full">
+          <label for="modNotes">Observação / Sazonalidade (opcional)</label>
+          <input id="modNotes" type="text" value="${escapeHtml(linkedModel ? (linkedModel.notes || '') : '')}" placeholder="Ex: Dia dos Namorados, Natal, Lembrancinha..." />
+        </div>
+      </div>
+      ${linkedModel ? `
+        <label class="checkbox-row">
+          <input id="chkUpdateExistingModel" type="checkbox" checked />
+          <span>Atualizar o modelo existente "${escapeHtml(linkedModel.name)}" (desmarque para criar uma cópia nova)</span>
+        </label>
+      ` : ''}
+      <div class="item-sub" style="background:var(--surface-soft); border-radius:10px; padding:9px 10px; margin-bottom:12px;">
+        📦 Inclui <strong>${(project.materials || []).length} ${(project.materials || []).length === 1 ? 'material' : 'materiais'}</strong> por unidade · Quando você puxar este modelo no futuro, os materiais do estoque já virão com os preços atualizados!
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button id="btnCancelSaveMod" class="btn btn-secondary" style="flex:1;">Cancelar</button>
+        <button id="btnConfirmSaveMod" class="btn btn-sage" style="flex:1;">Salvar Modelo</button>
+      </div>
+    `);
+
+    document.getElementById('btnCancelSaveMod').onclick = closeModal;
+    document.getElementById('btnConfirmSaveMod').onclick = async () => {
+      const name = document.getElementById('modName').value.trim();
+      if (!name) return showToast('Informe o nome do modelo.');
+      const h = Math.max(0, Number(document.getElementById('modHours').value) || 0);
+      const m = Math.max(0, Number(document.getElementById('modMinutes').value) || 0);
+      const avgDurationMs = (h * 60 + m) * 60 * 1000;
+      const notes = document.getElementById('modNotes').value.trim();
+      const updateExisting = Boolean(linkedModel && document.getElementById('chkUpdateExistingModel') && document.getElementById('chkUpdateExistingModel').checked);
+
+      const cleanMaterials = (project.materials || []).map((mat) => ({
+        id: uid(),
+        name: mat.name,
+        category: mat.category,
+        mode: mat.mode,
+        qty: mat.qty,
+        usedWeightGrams: mat.usedWeightGrams,
+        totalWeightGrams: mat.totalWeightGrams,
+        unitPrice: mat.unitPrice,
+        regularUnitPrice: mat.regularUnitPrice,
+        totalCost: mat.totalCost,
+        quoteCost: mat.quoteCost ?? mat.totalCost,
+        stockItemId: mat.stockItemId || ''
+      }));
+
+      const modelObj = {
+        id: updateExisting ? linkedModel.id : uid(),
+        name,
+        notes,
+        avgDurationMs,
+        needleMm: project.needleMm || '',
+        difficulty: project.difficulty || 'Intermediário',
+        yarnType: project.yarnType || '',
+        colorLot: project.colorLot || '',
+        gauge: project.gauge || '',
+        dimensions: project.dimensions || '',
+        finalWeightGrams: project.finalWeightGrams || '',
+        hourlyRate: project.hourlyRate ?? state.settings.hourlyRate,
+        overheadPercent: project.overheadPercent ?? state.settings.overheadPercent,
+        profitMargin: project.profitMargin ?? state.settings.profitMargin,
+        salesFeePercent: project.salesFeePercent ?? state.settings.salesFeePercent ?? 0,
+        recipeUrl: project.recipeUrl || '',
+        recipeText: project.recipeText || '',
+        careInstructions: project.careInstructions || state.settings.careDefault,
+        materials: cleanMaterials,
+        images: (project.images || []).slice(0, 3).map((img) => ({ ...img, id: uid() })),
+        createdAt: updateExisting ? (linkedModel.createdAt || Date.now()) : Date.now(),
+        updatedAt: Date.now()
+      };
+
+      await saveModel(modelObj);
+      project.modelId = modelObj.id;
+      await saveProject(project, false);
+      closeModal();
+      showToast(updateExisting ? `Modelo "${name}" atualizado!` : `Modelo "${name}" salvo no catálogo!`);
+    };
+  }
+
+  function openModelsLibraryModal(preselectClientId = '') {
+    const renderList = (query = '') => {
+      const q = query.trim().toLowerCase();
+      const list = state.models
+        .filter((m) => !q || (m.name || '').toLowerCase().includes(q) || (m.notes || '').toLowerCase().includes(q) || (m.yarnType || '').toLowerCase().includes(q))
+        .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+
+      const container = document.getElementById('modelsLibList');
+      if (list.length === 0) {
+        container.innerHTML = `
+          <div class="empty-state" style="padding:22px 10px;">
+            <div style="font-size:2rem;">⭐</div>
+            <h3 style="margin:6px 0;">Nenhum modelo pronto ainda</h3>
+            <p class="item-sub">Entre em qualquer peça já montada e toque em <strong>⭐ Salvar Modelo</strong> para criar seu catálogo reutilizável (chaveiros, bolsas padrão, lembrancinhas...).</p>
+          </div>
+        `;
+        return;
+      }
+
+      container.innerHTML = list.map((mod) => {
+        const ev = evaluateModelPricing(mod);
+        const cover = mod.images && mod.images.length > 0 ? mod.images[0].dataUrl : null;
+        return `
+          <div class="stock-card" style="margin-bottom:10px; box-shadow:none;">
+            <div class="stock-top">
+              <div class="project-thumb" style="width:56px;height:56px;font-size:1.3rem;">
+                ${cover ? `<img src="${cover}" alt="${escapeHtml(mod.name)}" />` : '⭐'}
+              </div>
+              <div class="project-meta">
+                <div class="project-name">${escapeHtml(mod.name)}</div>
+                ${mod.notes ? `<div class="item-sub">${escapeHtml(mod.notes)}</div>` : ''}
+                <div class="project-stats" style="margin-top:4px;">
+                  <span>💰 <strong>${formatBRL(ev.suggestedUnitPrice)}</strong>/un</span>
+                  <span>⏱ ${formatShortDuration(ev.durationMs)}/un</span>
+                  <span>📦 ${(mod.materials || []).length} mat.</span>
+                </div>
+                ${ev.updatedCount > 0 ? `<div class="item-sub" style="color:var(--blue);font-weight:600;">↻ Preço atualizado pelo estoque atual</div>` : ''}
+              </div>
+            </div>
+            <div class="stock-actions" style="margin-top:8px; padding-top:8px;">
+              <button class="btn btn-sage btn-xs" data-use-model="${escapeHtml(mod.id)}">+ Criar Encomenda</button>
+              <button class="btn btn-secondary btn-xs" data-edit-model="${escapeHtml(mod.id)}">✏️ Editar</button>
+              <button class="btn btn-danger btn-xs" data-del-model="${escapeHtml(mod.id)}">✕</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      container.querySelectorAll('[data-use-model]').forEach((btn) => {
+        btn.onclick = () => {
+          const mod = state.models.find((m) => m.id === btn.dataset.useModel);
+          if (mod) openUseModelModal(mod, preselectClientId);
+        };
+      });
+      container.querySelectorAll('[data-edit-model]').forEach((btn) => {
+        btn.onclick = () => {
+          const mod = state.models.find((m) => m.id === btn.dataset.editModel);
+          if (mod) openEditModelModal(mod, preselectClientId);
+        };
+      });
+      container.querySelectorAll('[data-del-model]').forEach((btn) => {
+        btn.onclick = async () => {
+          const mod = state.models.find((m) => m.id === btn.dataset.delModel);
+          if (!mod || !confirm(`Excluir o modelo "${mod.name}" do catálogo? As peças já criadas não serão afetadas.`)) return;
+          await dbDelete('models', mod.id);
+          state.models = state.models.filter((m) => m.id !== mod.id);
+          await markDataChanged();
+          const b = document.getElementById('modelsCountBadge');
+          if (b) b.textContent = state.models.length;
+          renderList(document.getElementById('modelsLibSearch').value);
+          showToast('Modelo excluído.');
+        };
+      });
+    };
+
+    openModal(`
+      <h3 style="margin:0 0 6px;">⭐ Biblioteca de Modelos Prontos</h3>
+      <p class="item-sub" style="margin:0 0 10px;">
+        Puxe qualquer peça pronta já com materiais, embalagem, receita e preços atualizados do estoque.
+      </p>
+      <div class="form-group">
+        <input id="modelsLibSearch" type="search" placeholder="Buscar modelo (ex: chaveiro, coração, bolsa)..." />
+      </div>
+      <div id="modelsLibList" style="max-height:56vh; overflow-y:auto;"></div>
+      <button id="btnCloseModelsLib" class="btn btn-secondary btn-block" style="margin-top:10px;">Fechar</button>
+    `);
+
+    renderList();
+    document.getElementById('modelsLibSearch').oninput = (e) => renderList(e.target.value);
+    document.getElementById('btnCloseModelsLib').onclick = closeModal;
+  }
+
+  function openEditModelModal(model, preselectClientId = '') {
+    const totalMin = Math.round((Number(model.avgDurationMs) || 0) / 60000);
+    const initH = Math.floor(totalMin / 60);
+    const initM = totalMin % 60;
+
+    openModal(`
+      <h3 style="margin:0 0 10px;">Editar Modelo Pronto</h3>
+      <div class="form-grid">
+        <div class="form-group full">
+          <label for="edModName">Nome do Modelo *</label>
+          <input id="edModName" type="text" value="${escapeHtml(model.name)}" />
+        </div>
+        <div class="form-group">
+          <label for="edModH">Tempo médio / un (Horas)</label>
+          <input id="edModH" type="number" min="0" value="${initH}" />
+        </div>
+        <div class="form-group">
+          <label for="edModM">Minutos</label>
+          <input id="edModM" type="number" min="0" max="59" value="${initM}" />
+        </div>
+        <div class="form-group full">
+          <label for="edModNotes">Observação / Sazonalidade</label>
+          <input id="edModNotes" type="text" value="${escapeHtml(model.notes || '')}" />
+        </div>
+      </div>
+      <div class="item-sub" style="margin-bottom:10px;">
+        💡 Dica: para alterar os materiais ou receita deste modelo, crie uma peça a partir dele, ajuste e clique em <strong>⭐ Salvar Modelo → Atualizar existente</strong>.
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button id="btnCancelEdMod" class="btn btn-secondary" style="flex:1;">Voltar</button>
+        <button id="btnSaveEdMod" class="btn btn-primary" style="flex:1;">Salvar</button>
+      </div>
+    `);
+
+    document.getElementById('btnCancelEdMod').onclick = () => openModelsLibraryModal(preselectClientId);
+    document.getElementById('btnSaveEdMod').onclick = async () => {
+      const name = document.getElementById('edModName').value.trim();
+      if (!name) return showToast('Informe o nome do modelo.');
+      const h = Math.max(0, Number(document.getElementById('edModH').value) || 0);
+      const m = Math.max(0, Number(document.getElementById('edModM').value) || 0);
+      model.name = name;
+      model.avgDurationMs = (h * 60 + m) * 60 * 1000;
+      model.notes = document.getElementById('edModNotes').value.trim();
+      await saveModel(model);
+      openModelsLibraryModal(preselectClientId);
+      showToast('Modelo atualizado!');
+    };
+  }
+
+  function openUseModelModal(model, preselectClientId = '') {
+    const ev = evaluateModelPricing(model);
+    const sortedClients = [...state.clients].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+    const clientOptions = `<option value="">— Pronta entrega / Sem cliente —</option>` +
+      sortedClients.map((c) => `<option value="${escapeHtml(c.id)}" ${c.id === preselectClientId ? 'selected' : ''}>${escapeHtml(c.name)}${c.phone ? ` (${escapeHtml(c.phone)})` : ''}</option>`).join('');
+
+    openModal(`
+      <h3 style="margin:0 0 6px;">Criar Encomenda de Modelo</h3>
+      <p class="item-sub" style="margin:0 0 12px;">
+        Modelo: <strong>${escapeHtml(model.name)}</strong> · Base unitária atualizada: <strong>${formatBRL(ev.suggestedUnitPrice)}/un</strong> (${formatShortDuration(ev.durationMs)}/un · ${ev.resolvedMaterials.length} mat.)
+      </p>
+      <div class="form-grid">
+        <div class="form-group full">
+          <label for="useModName">Nome da Peça / Pedido *</label>
+          <input id="useModName" type="text" value="${escapeHtml(model.name)}" />
+        </div>
+        <div class="form-group">
+          <label for="useModQty">Quantidade (× peças) *</label>
+          <input id="useModQty" type="number" min="1" step="1" value="1" autofocus />
+        </div>
+        <div class="form-group">
+          <label for="useModStatus">Status inicial</label>
+          <select id="useModStatus">
+            <option value="Em orçamento">Em orçamento</option>
+            <option value="Aguardando material">Aguardando material</option>
+            <option value="Em produção">Em produção</option>
+            <option value="Pronta entrega">Pronta entrega</option>
+          </select>
+        </div>
+        <div class="form-group full">
+          <label for="useModClientId">Cliente</label>
+          <div style="display:flex; gap:8px;">
+            <select id="useModClientId" style="flex:1;">${clientOptions}</select>
+            <button id="btnNewCliUseMod" type="button" class="btn btn-secondary btn-sm">+ Novo</button>
+          </div>
+        </div>
+        <div class="form-group full">
+          <label for="useModDue">Data de entrega (opcional)</label>
+          <input id="useModDue" type="date" />
+        </div>
+      </div>
+
+      <div id="useModPreview" class="item-sub" style="background:var(--sage-soft); border:1px solid #C8DFD0; border-radius:10px; padding:10px; margin-bottom:12px;"></div>
+
+      <div style="display:flex; gap:8px;">
+        <button id="btnCancelUseMod" class="btn btn-secondary" style="flex:1;">Voltar</button>
+        <button id="btnConfirmUseMod" class="btn btn-sage" style="flex:1;">Criar Peça</button>
+      </div>
+    `);
+
+    const updatePreview = () => {
+      const q = Math.max(1, Math.floor(Number(document.getElementById('useModQty').value) || 1));
+      const tot = ev.suggestedUnitPrice * q;
+      document.getElementById('useModPreview').innerHTML =
+        `💰 <strong>Total estimado (${q} ${q === 1 ? 'un' : 'un'}): ${formatBRL(tot)}</strong>` +
+        (q > 1 ? ` (${formatBRL(ev.suggestedUnitPrice)}/un × ${q})` : '') +
+        `<br />⏱ Tempo total estimado: <strong>${formatShortDuration(ev.durationMs * q)}</strong>`;
+    };
+    updatePreview();
+    document.getElementById('useModQty').oninput = updatePreview;
+    document.getElementById('btnCancelUseMod').onclick = () => openModelsLibraryModal(preselectClientId);
+    document.getElementById('btnNewCliUseMod').onclick = () => {
+      openClientModal(null, (created) => openUseModelModal(model, created.id));
+    };
+
+    document.getElementById('btnConfirmUseMod').onclick = async () => {
+      const name = document.getElementById('useModName').value.trim();
+      if (!name) return showToast('Informe o nome da peça.');
+      const qty = Math.max(1, Math.floor(Number(document.getElementById('useModQty').value) || 1));
+      const status = document.getElementById('useModStatus').value;
+      const clientId = document.getElementById('useModClientId').value;
+      const linked = getClientById(clientId);
+      const dueDate = document.getElementById('useModDue').value || '';
+
+      const freshEv = evaluateModelPricing(model);
+      const projectMaterials = freshEv.resolvedMaterials.map((m) => ({
+        ...m,
+        id: uid(),
+        deductedFromStock: false,
+        deductedQty: 0,
+        shortfallQty: Number(((m.mode === 'weight' ? (Number(m.usedWeightGrams ?? m.qty) || 0) : (Number(m.qty) || 0)) * qty).toFixed(4)),
+        allocations: [],
+        financeTxId: ''
+      }));
+
+      const initialSessions = freshEv.durationMs > 0
+        ? [{
+            id: uid(),
+            startTime: Date.now(),
+            endTime: Date.now(),
+            durationMs: freshEv.durationMs,
+            note: 'Tempo base do modelo (1 un)'
+          }]
+        : [];
+
+      const newProj = {
+        id: uid(),
+        modelId: model.id,
+        name,
+        quantity: qty,
+        timeMode: 'unit',
+        status,
+        needleMm: model.needleMm || '',
+        clientId: linked ? linked.id : '',
+        clientName: linked ? linked.name : '',
+        clientPhone: linked ? (linked.phone || '') : '',
+        dueDate,
+        difficulty: model.difficulty || 'Intermediário',
+        yarnType: model.yarnType || '',
+        colorLot: model.colorLot || '',
+        gauge: model.gauge || '',
+        dimensions: model.dimensions || '',
+        finalWeightGrams: model.finalWeightGrams || '',
+        hourlyRate: model.hourlyRate ?? state.settings.hourlyRate,
+        overheadPercent: model.overheadPercent ?? state.settings.overheadPercent,
+        profitMargin: model.profitMargin ?? state.settings.profitMargin,
+        salesFeePercent: model.salesFeePercent ?? state.settings.salesFeePercent ?? 0,
+        depositPaid: 0,
+        depositMigrated: true,
+        salePriceOverride: 0,
+        discountPercent: 0,
+        discountMode: '',
+        rowCounter: 0,
+        recipeUrl: model.recipeUrl || '',
+        recipeText: model.recipeText || '',
+        careInstructions: model.careInstructions || state.settings.careDefault,
+        materials: projectMaterials,
+        sessions: initialSessions,
+        activeSessionStart: null,
+        images: (model.images || []).map((img) => ({ ...img, id: uid() })),
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      };
+
+      await saveProject(newProj);
+      closeModal();
+      state.currentDetailTab = 'pricing';
+      switchView('detail', newProj.id);
+      showToast(`Peça criada (${qty}×) com preços atualizados!`);
+
+      if (status !== 'Em orçamento' && getPendingStockMaterials(newProj).length > 0) {
+        openDeductPromptModal(newProj, status);
+      }
+    };
+  }
+
+  // =========================================================================
+  // 17C. FECHAR VENDA / PACOTE COM VÁRIAS PEÇAS (ORÇAMENTO, COBRANÇA E QUITAÇÃO)
+  // =========================================================================
+  function openMultiSaleModal(preselectClientId = '') {
+    let filterCli = preselectClientId || '__all__';
+    let showFullyPaid = false;
+    let activeTab = 'pay'; // 'pay' | 'msg'
+    let msgMode = 'cobranca'; // 'orcamento' | 'cobranca'
+    const selectedIds = new Set();
+
+    const getCandidates = () => {
+      return state.projects
+        .filter((p) => {
+          if (filterCli === '__none__') return !p.clientId;
+          if (filterCli !== '__all__') return p.clientId === filterCli;
+          return true;
+        })
+        .filter((p) => {
+          const c = calculatePricing(p);
+          return showFullyPaid || c.balanceDue > 0.04 || p.status === 'Em orçamento';
+        })
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    };
+
+    // Pré-seleciona automaticamente quando veio de uma cliente específica
+    if (preselectClientId) {
+      getCandidates().forEach((p) => {
+        const c = calculatePricing(p);
+        if (c.balanceDue > 0.04) selectedIds.add(p.id);
+      });
+    }
+
+    const sortedClients = [...state.clients].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+
+    openModal(`
+      <h3 style="margin:0 0 6px;">🛍️ Fechar Venda / Pacote (Várias Peças)</h3>
+      <p class="item-sub" style="margin:0 0 10px;">
+        Selecione as peças da venda para enviar <strong>1 mensagem única</strong> ou registrar <strong>1 pagamento</strong> quitando todas de uma vez.
+      </p>
+
+      <div class="form-grid" style="margin-bottom:6px;">
+        <div class="form-group full" style="margin-bottom:4px;">
+          <label for="msClientFilter">Filtrar peças por cliente</label>
+          <select id="msClientFilter">
+            <option value="__all__" ${filterCli === '__all__' ? 'selected' : ''}>Todas as peças em aberto</option>
+            <option value="__none__" ${filterCli === '__none__' ? 'selected' : ''}>Pronta entrega / Sem cliente</option>
+            ${sortedClients.map((c) => `<option value="${escapeHtml(c.id)}" ${filterCli === c.id ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
+        <label class="checkbox-row" style="margin:0; font-size:0.79rem;">
+          <input id="chkMsShowPaid" type="checkbox" />
+          <span>Incluir peças já quitadas</span>
+        </label>
+        <div style="display:flex; gap:6px;">
+          <button id="btnMsSelectAll" type="button" class="btn btn-secondary btn-xs">Marcar todas</button>
+          <button id="btnMsClearAll" type="button" class="btn btn-secondary btn-xs">Limpar</button>
+        </div>
+      </div>
+
+      <div id="msProjectsList" style="max-height:24vh; overflow-y:auto; border:1px solid var(--border); border-radius:12px; padding:6px 10px; background:var(--bg); margin-bottom:10px;"></div>
+
+      <div id="msTotalsBox" style="background:var(--sage-soft); border:1px solid #C8DFD0; border-radius:12px; padding:10px 12px; margin-bottom:10px; font-size:0.84rem;"></div>
+
+      <div class="form-group" style="margin-bottom:10px;">
+        <label for="msBundleDiscount">Desconto extra no pacote (R$ — opcional, rateado nas peças)</label>
+        <input id="msBundleDiscount" type="number" step="0.5" min="0" placeholder="0.00" />
+      </div>
+
+      <div class="subtabs" id="msActionTabs" style="margin-bottom:10px;">
+        <button type="button" class="subtab active" data-mstab="pay">💰 Receber / Quitar</button>
+        <button type="button" class="subtab" data-mstab="msg">💬 Mensagem Única</button>
+      </div>
+
+      <!-- Painel 1: Pagamento do Pacote -->
+      <div id="msPayPanel">
+        <div id="msCreditPanel" class="hidden" style="background:var(--blue-soft); border:1px solid #C5DCEB; border-radius:12px; padding:10px; margin-bottom:10px;"></div>
+        <div class="form-grid stack-xs">
+          <div class="form-group">
+            <label for="msCashAmount">Valor recebido agora (R$)</label>
+            <input id="msCashAmount" type="number" step="0.01" min="0" value="0.00" />
+          </div>
+          <div class="form-group">
+            <label for="msPayDate">Data</label>
+            <input id="msPayDate" type="date" value="${todayISO()}" />
+          </div>
+          <div class="form-group">
+            <label for="msPayMethod">Forma de pagamento</label>
+            <select id="msPayMethod">
+              <option value="Pix">Pix</option>
+              <option value="Cartão">Cartão</option>
+              <option value="Dinheiro">Dinheiro</option>
+              <option value="Transferência">Transferência</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="msPayDesc">Descrição</label>
+            <select id="msPayDesc">
+              <option value="Venda em pacote">Venda em pacote</option>
+              <option value="Sinal pacote (50%)">Sinal pacote (50%)</option>
+              <option value="Pagamento final pacote">Pagamento final pacote</option>
+            </select>
+          </div>
+        </div>
+        <label class="checkbox-row">
+          <input id="chkMsMarkDelivered" type="checkbox" checked />
+          <span>Marcar peças quitadas como "Entregue"</span>
+        </label>
+        <div style="display:flex; gap:8px; margin-top:8px;">
+          <button id="btnCancelMs1" class="btn btn-secondary" style="flex:1;">Fechar</button>
+          <button id="btnConfirmMsPay" class="btn btn-sage" style="flex:1;">Confirmar Pagamento</button>
+        </div>
+      </div>
+
+      <!-- Painel 2: Mensagem Única do Pacote -->
+      <div id="msMsgPanel" class="hidden">
+        <div class="subtabs" id="msMsgTypeTabs" style="margin-bottom:8px;">
+          <button type="button" class="subtab" data-msmsg="orcamento">📋 Orçamento</button>
+          <button type="button" class="subtab active" data-msmsg="cobranca">✅ Cobrança</button>
+        </div>
+        <div style="display:flex; gap:12px; flex-wrap:wrap; margin-bottom:6px;">
+          <label class="checkbox-row" style="margin:0; font-size:0.8rem;">
+            <input id="chkMsIncPix" type="checkbox" checked />
+            <span>Incluir Pix</span>
+          </label>
+          <label class="checkbox-row" style="margin:0; font-size:0.8rem;">
+            <input id="chkMsIncCare" type="checkbox" checked />
+            <span>Incluir cuidados</span>
+          </label>
+        </div>
+        <div class="form-group">
+          <textarea id="msMsgPreview" style="min-height:165px;"></textarea>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button id="btnCancelMs2" class="btn btn-secondary">Fechar</button>
+          <button id="btnCopyMsMsg" class="btn btn-secondary" style="flex:1;">📋 Copiar</button>
+          <button id="btnWhatsMsMsg" class="btn btn-sage" style="flex:1;">💬 WhatsApp</button>
+        </div>
+      </div>
+    `);
+
+    const getSelectedProjects = () => {
+      return state.projects.filter((p) => selectedIds.has(p.id));
+    };
+
+    const getCommonClient = (selProjs) => {
+      if (filterCli !== '__all__' && filterCli !== '__none__') {
+        return getClientById(filterCli);
+      }
+      const cids = [...new Set(selProjs.map((p) => p.clientId).filter(Boolean))];
+      return cids.length === 1 ? getClientById(cids[0]) : null;
+    };
+
+    const buildBundleMessage = () => {
+      const selProjs = getSelectedProjects();
+      const ta = document.getElementById('msMsgPreview');
+      if (selProjs.length === 0) {
+        ta.value = 'Selecione ao menos 1 peça acima para gerar a mensagem do pacote.';
+        return;
+      }
+
+      const cli = getCommonClient(selProjs);
+      const cliName = cli ? cli.name : (selProjs[0].clientName || 'cliente');
+      const bundleDisc = Math.max(0, Number(document.getElementById('msBundleDiscount').value) || 0);
+      const incPix = document.getElementById('chkMsIncPix').checked;
+      const incCare = document.getElementById('chkMsIncCare').checked;
+
+      let sumPrice = 0;
+      let sumPaid = 0;
+      const itemLines = selProjs.map((p) => {
+        const c = calculatePricing(p);
+        sumPrice += c.finalPrice;
+        sumPaid += c.depositPaid;
+        const qtyPrefix = c.quantity > 1 ? `${c.quantity}× ` : '';
+        const unitNote = c.quantity > 1 ? ` (${formatBRL(c.unitFinalPrice)}/un)` : '';
+        return `• ${qtyPrefix}*${p.name}*${unitNote}: ${formatBRL(c.finalPrice)}`;
+      });
+
+      const appliedDisc = Math.min(bundleDisc, Math.max(0, sumPrice - sumPaid));
+      const finalTotal = Math.max(0, sumPrice - appliedDisc);
+      const finalBalance = Math.max(0, finalTotal - sumPaid);
+      const pixKey = (state.settings.pixKey || '').trim();
+      const careTxt = (state.settings.careDefault || '').trim();
+
+      const lines = [];
+      if (msgMode === 'orcamento') {
+        lines.push(`Olá, ${cliName}! Tudo bem? 🧶`);
+        lines.push('');
+        lines.push(`Segue o orçamento do seu pedido (${selProjs.length} ${selProjs.length === 1 ? 'item' : 'itens'}):`);
+      } else {
+        lines.push(`Olá, ${cliName}! Segue o resumo do seu pedido (${selProjs.length} ${selProjs.length === 1 ? 'item' : 'itens'}) ✨🧶`);
+      }
+      lines.push('');
+      lines.push(...itemLines);
+      lines.push('');
+      if (appliedDisc > 0.01) {
+        lines.push(`• *Subtotal:* ${formatBRL(sumPrice)}`);
+        lines.push(`• *Desconto especial:* −${formatBRL(appliedDisc)}`);
+      }
+      lines.push(`• *Valor total:* ${formatBRL(finalTotal)}`);
+      if (sumPaid > 0.01) {
+        lines.push(`• *Já pago:* ${formatBRL(sumPaid)}`);
+        lines.push(`• *Restante a pagar:* ${formatBRL(finalBalance)}`);
+      } else if (msgMode === 'orcamento') {
+        lines.push(`• *Sinal (50%):* ${formatBRL(finalTotal / 2)}`);
+      }
+      if (incPix && pixKey) {
+        lines.push(`• *Chave Pix:* ${pixKey}`);
+      }
+      if (incCare && careTxt) {
+        lines.push('');
+        lines.push('✨ *Cuidados com suas peças:*');
+        lines.push(careTxt);
+      }
+      ta.value = lines.join('\n');
+    };
+
+    const refreshSummaryAndPay = (recalcAmounts = true) => {
+      const selProjs = getSelectedProjects();
+      const bundleDisc = Math.max(0, Number(document.getElementById('msBundleDiscount').value) || 0);
+
+      let sumPrice = 0;
+      let sumPaid = 0;
+      let sumDue = 0;
+      let totalUnits = 0;
+      selProjs.forEach((p) => {
+        const c = calculatePricing(p);
+        sumPrice += c.finalPrice;
+        sumPaid += c.depositPaid;
+        sumDue += c.balanceDue;
+        totalUnits += c.quantity;
+      });
+
+      const appliedDisc = Math.min(bundleDisc, sumDue);
+      const netDue = Math.max(0, Number((sumDue - appliedDisc).toFixed(2)));
+
+      const totalsEl = document.getElementById('msTotalsBox');
+      if (selProjs.length === 0) {
+        totalsEl.innerHTML = 'Selecione 1 ou mais peças acima para calcular o total da venda.';
+      } else {
+        totalsEl.innerHTML =
+          `<strong>${selProjs.length} ${selProjs.length === 1 ? 'item selecionado' : 'itens selecionados'}</strong> (${totalUnits} ${totalUnits === 1 ? 'peça' : 'peças'})` +
+          `<br />Total: <strong>${formatBRL(sumPrice)}</strong>` +
+          (appliedDisc > 0.01 ? ` · Desc.: <strong style="color:var(--primary-dark);">−${formatBRL(appliedDisc)}</strong>` : '') +
+          (sumPaid > 0.01 ? ` · Pago: <strong style="color:var(--sage);">${formatBRL(sumPaid)}</strong>` : '') +
+          ` · <strong>Falta receber: ${formatBRL(netDue)}</strong>`;
+      }
+
+      // Crédito da cliente em comum
+      const commonCli = getCommonClient(selProjs);
+      const cliCred = commonCli ? Math.max(0, Number(commonCli.creditBalance) || 0) : 0;
+      const credPanel = document.getElementById('msCreditPanel');
+
+      if (commonCli && cliCred > 0.009 && netDue > 0.009) {
+        const prevChk = document.getElementById('chkMsUseCred');
+        const wasChecked = prevChk ? prevChk.checked : true;
+        const maxCred = Number(Math.min(cliCred, netDue).toFixed(2));
+        credPanel.innerHTML = `
+          <div style="font-weight:700; font-size:0.84rem; color:var(--blue); margin-bottom:4px;">
+            💳 Crédito disponível de ${escapeHtml(commonCli.name)}: ${formatBRL(cliCred)}
+          </div>
+          <label class="checkbox-row" style="margin:2px 0 6px; font-size:0.82rem;">
+            <input id="chkMsUseCred" type="checkbox" ${wasChecked ? 'checked' : ''} />
+            <span>Abater crédito neste pacote</span>
+          </label>
+          <div id="msCredAmtWrap" class="${wasChecked ? '' : 'hidden'}">
+            <label for="msCredAmount">Valor a abater do crédito (R$)</label>
+            <input id="msCredAmount" type="number" step="0.01" min="0" max="${cliCred.toFixed(2)}" value="${maxCred.toFixed(2)}" />
+          </div>
+        `;
+        credPanel.classList.remove('hidden');
+
+        const syncCashWithCred = () => {
+          const useC = document.getElementById('chkMsUseCred').checked;
+          document.getElementById('msCredAmtWrap').classList.toggle('hidden', !useC);
+          const cVal = useC ? Math.min(cliCred, Math.max(0, Number(document.getElementById('msCredAmount').value) || 0)) : 0;
+          document.getElementById('msCashAmount').value = Math.max(0, netDue - cVal).toFixed(2);
+        };
+        document.getElementById('chkMsUseCred').onchange = syncCashWithCred;
+        document.getElementById('msCredAmount').oninput = syncCashWithCred;
+        if (recalcAmounts) syncCashWithCred();
+      } else {
+        credPanel.classList.add('hidden');
+        credPanel.innerHTML = '';
+        if (recalcAmounts) {
+          document.getElementById('msCashAmount').value = netDue.toFixed(2);
+        }
+      }
+
+      buildBundleMessage();
+    };
+
+    const renderList = () => {
+      const list = getCandidates();
+      const el = document.getElementById('msProjectsList');
+      if (list.length === 0) {
+        el.innerHTML = '<div class="item-sub" style="padding:8px 0;">Nenhuma peça encontrada para este filtro.</div>';
+        refreshSummaryAndPay(true);
+        return;
+      }
+
+      el.innerHTML = list.map((p) => {
+        const c = calculatePricing(p);
+        const checked = selectedIds.has(p.id);
+        return `
+          <label class="item-row" style="padding:7px 0; cursor:pointer;">
+            <div style="display:flex; align-items:flex-start; gap:8px; min-width:0; flex:1;">
+              <input type="checkbox" data-ms-pick="${escapeHtml(p.id)}" ${checked ? 'checked' : ''} style="width:18px;height:18px;margin-top:2px;flex-shrink:0;accent-color:var(--primary);" />
+              <div class="item-info">
+                <div class="item-title" style="font-size:0.86rem;">
+                  ${c.quantity > 1 ? `<span class="status-pill blue">×${c.quantity}</span> ` : ''}${escapeHtml(p.name)}
+                </div>
+                <div class="item-sub">
+                  <span class="status-pill ${slugStatus(p.status)}">${escapeHtml(p.status)}</span>
+                  ${p.clientName ? ` · ${escapeHtml(p.clientName)}` : ''}
+                </div>
+              </div>
+            </div>
+            <div style="text-align:right; flex-shrink:0; font-size:0.82rem;">
+              <strong>${formatBRL(c.finalPrice)}</strong>
+              <div class="item-sub" style="color:${c.balanceDue > 0.04 ? 'var(--primary-dark)' : 'var(--sage)'};">
+                ${c.balanceDue > 0.04 ? `Falta ${formatBRL(c.balanceDue)}` : 'Quitado'}
+              </div>
+            </div>
+          </label>
+        `;
+      }).join('');
+
+      el.querySelectorAll('[data-ms-pick]').forEach((chk) => {
+        chk.onchange = () => {
+          if (chk.checked) selectedIds.add(chk.dataset.msPick);
+          else selectedIds.delete(chk.dataset.msPick);
+          refreshSummaryAndPay(true);
+        };
+      });
+
+      refreshSummaryAndPay(true);
+    };
+
+    document.getElementById('msClientFilter').onchange = (e) => {
+      filterCli = e.target.value;
+      selectedIds.clear();
+      if (filterCli !== '__all__') {
+        getCandidates().forEach((p) => {
+          if (calculatePricing(p).balanceDue > 0.04) selectedIds.add(p.id);
+        });
+      }
+      renderList();
+    };
+    document.getElementById('chkMsShowPaid').onchange = (e) => {
+      showFullyPaid = e.target.checked;
+      renderList();
+    };
+    document.getElementById('btnMsSelectAll').onclick = () => {
+      getCandidates().forEach((p) => selectedIds.add(p.id));
+      renderList();
+    };
+    document.getElementById('btnMsClearAll').onclick = () => {
+      selectedIds.clear();
+      renderList();
+    };
+    document.getElementById('msBundleDiscount').oninput = () => refreshSummaryAndPay(true);
+
+    document.querySelectorAll('#msActionTabs .subtab').forEach((btn) => {
+      btn.onclick = () => {
+        activeTab = btn.dataset.mstab;
+        document.querySelectorAll('#msActionTabs .subtab').forEach((b) => b.classList.toggle('active', b.dataset.mstab === activeTab));
+        document.getElementById('msPayPanel').classList.toggle('hidden', activeTab !== 'pay');
+        document.getElementById('msMsgPanel').classList.toggle('hidden', activeTab !== 'msg');
+        if (activeTab === 'msg') buildBundleMessage();
+      };
+    });
+
+    document.querySelectorAll('#msMsgTypeTabs .subtab').forEach((btn) => {
+      btn.onclick = () => {
+        msgMode = btn.dataset.msmsg;
+        document.querySelectorAll('#msMsgTypeTabs .subtab').forEach((b) => b.classList.toggle('active', b.dataset.msmsg === msgMode));
+        buildBundleMessage();
+      };
+    });
+    document.getElementById('chkMsIncPix').onchange = buildBundleMessage;
+    document.getElementById('chkMsIncCare').onchange = buildBundleMessage;
+
+    document.getElementById('btnCancelMs1').onclick = closeModal;
+    document.getElementById('btnCancelMs2').onclick = closeModal;
+
+    document.getElementById('btnCopyMsMsg').onclick = async () => {
+      const txt = document.getElementById('msMsgPreview').value;
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast('Mensagem do pacote copiada!');
+      } catch {
+        document.getElementById('msMsgPreview').select();
+        document.execCommand('copy');
+        showToast('Mensagem copiada!');
+      }
+    };
+
+    document.getElementById('btnWhatsMsMsg').onclick = () => {
+      const selProjs = getSelectedProjects();
+      const cli = getCommonClient(selProjs);
+      const phone = (cli && cli.phone) || (selProjs[0] && selProjs[0].clientPhone) || '';
+      window.open(buildWhatsUrl(phone, document.getElementById('msMsgPreview').value), '_blank');
+    };
+
+    document.getElementById('btnConfirmMsPay').onclick = async () => {
+      const selProjs = getSelectedProjects();
+      if (selProjs.length === 0) return showToast('Selecione ao menos 1 peça.');
+
+      const bundleDisc = Math.max(0, Number(document.getElementById('msBundleDiscount').value) || 0);
+      const cashAmount = Math.max(0, Number((Number(document.getElementById('msCashAmount').value) || 0).toFixed(2)));
+      const date = document.getElementById('msPayDate').value || todayISO();
+      const paymentMethod = document.getElementById('msPayMethod').value;
+      const descPrefix = document.getElementById('msPayDesc').value;
+      const markDel = document.getElementById('chkMsMarkDelivered').checked;
+
+      const commonCli = getCommonClient(selProjs);
+      const cliCred = commonCli ? Math.max(0, Number(commonCli.creditBalance) || 0) : 0;
+      const chkCredEl = document.getElementById('chkMsUseCred');
+      const useCred = Boolean(commonCli && chkCredEl && chkCredEl.checked);
+      const creditToUse = useCred ? Math.max(0, Number((Number(document.getElementById('msCredAmount').value) || 0).toFixed(2))) : 0;
+
+      if (creditToUse > cliCred + 0.01) {
+        return showToast(`Crédito máximo disponível: ${formatBRL(cliCred)}.`);
+      }
+      if ((creditToUse + cashAmount) <= 0.009) {
+        return showToast('Informe um valor recebido ou um valor de crédito maior que zero.');
+      }
+
+      // 1. Aplica eventual desconto do pacote proporcionalmente nas peças selecionadas
+      const duesBefore = selProjs.map((p) => calculatePricing(p).balanceDue);
+      const sumDueBefore = duesBefore.reduce((a, b) => a + b, 0);
+      const appliedDisc = Math.min(bundleDisc, sumDueBefore);
+
+      if (appliedDisc > 0.01 && sumDueBefore > 0.01) {
+        let discLeft = appliedDisc;
+        for (let i = 0; i < selProjs.length; i++) {
+          const p = selProjs[i];
+          const c = calculatePricing(p);
+          const share = i === selProjs.length - 1
+            ? discLeft
+            : Number(((c.balanceDue / sumDueBefore) * appliedDisc).toFixed(2));
+          const realShare = Math.min(share, c.balanceDue);
+          discLeft = Math.max(0, Number((discLeft - realShare).toFixed(2)));
+          if (realShare > 0.009) {
+            const newFinal = Math.max(c.depositPaid, Number((c.finalPrice - realShare).toFixed(2)));
+            p.discountMode = 'fixed';
+            p.salePriceOverride = newFinal;
+            const cNew = calculatePricing(p);
+            p.discountPercent = cNew.effectiveDiscountPct > 0.05 ? Number(cNew.effectiveDiscountPct.toFixed(1)) : 0;
+          }
+        }
+      }
+
+      // 2. Rateia crédito e pagamento novo pelas peças selecionadas
+      const saleGroupId = uid();
+      const groupTag = selProjs.length > 1 ? ` (${selProjs.length} itens)` : '';
+      let remCredit = creditToUse;
+      let remCash = cashAmount;
+      const promotedFromBudgetWithPending = [];
+
+      if (creditToUse > 0 && commonCli) {
+        commonCli.creditBalance = Math.max(0, Number((cliCred - creditToUse).toFixed(2)));
+        await saveClient(commonCli, false);
+      }
+
+      for (let i = 0; i < selProjs.length; i++) {
+        const p = selProjs[i];
+        const prevStatus = p.status;
+        const c = calculatePricing(p);
+        let dueForPiece = c.balanceDue;
+
+        if (remCredit > 0.009 && dueForPiece > 0.009) {
+          const takeCred = Number(Math.min(remCredit, dueForPiece).toFixed(2));
+          remCredit = Number((remCredit - takeCred).toFixed(2));
+          dueForPiece = Number((dueForPiece - takeCred).toFixed(2));
+
+          await saveTransaction({
+            id: uid(),
+            type: 'credito_usado',
+            saleGroupId,
+            date,
+            amount: takeCred,
+            description: `Abatimento crédito${groupTag} — ${p.name}${p.clientName ? ` (${p.clientName})` : ''}`,
+            category: 'Abatimento Crédito',
+            paymentMethod: 'Crédito Cliente',
+            projectId: p.id,
+            clientId: p.clientId || (commonCli ? commonCli.id : ''),
+            createdAt: Date.now()
+          }, false);
+        }
+
+        if (remCash > 0.009 && (dueForPiece > 0.009 || i === selProjs.length - 1)) {
+          const takeCash = i === selProjs.length - 1
+            ? remCash
+            : Number(Math.min(remCash, dueForPiece).toFixed(2));
+          if (takeCash > 0.009) {
+            remCash = Number((remCash - takeCash).toFixed(2));
+            await saveTransaction({
+              id: uid(),
+              type: 'venda',
+              saleGroupId,
+              date,
+              amount: takeCash,
+              description: `${descPrefix}${groupTag} — ${p.name}${p.clientName ? ` (${p.clientName})` : ''}`,
+              category: 'Venda / Encomenda',
+              paymentMethod,
+              projectId: p.id,
+              clientId: p.clientId || (commonCli ? commonCli.id : ''),
+              createdAt: Date.now()
+            }, false);
+          }
+        }
+
+        p.depositPaid = getProjectPaidTotal(p);
+        const cAfter = calculatePricing(p);
+        if (markDel && cAfter.balanceDue <= 0.05) {
+          p.status = 'Entregue';
+          if (prevStatus === 'Em orçamento' && getPendingStockMaterials(p).length > 0) {
+            promotedFromBudgetWithPending.push(p);
+          }
+        }
+        await saveProject(p, false);
+      }
+
+      await markDataChanged();
+      closeModal();
+      if (state.currentView === 'projects') renderProjectsView();
+      else if (state.currentView === 'clients') renderClientsView();
+      else if (state.currentView === 'detail') renderDetail();
+
+      showToast(`Venda fechada (${selProjs.length} ${selProjs.length === 1 ? 'item' : 'itens'}) — ${formatBRL(creditToUse + cashAmount)} registrados!`);
+
+      if (promotedFromBudgetWithPending.length > 0) {
+        const totPendingMats = promotedFromBudgetWithPending.reduce((acc, proj) => acc + getPendingStockMaterials(proj).length, 0);
+        if (confirm(`${promotedFromBudgetWithPending.length} peça(s) saíram de "Em orçamento" para "Entregue" e têm ${totPendingMats} material(is) sem baixa. Deseja dar baixa automática no estoque agora (PEPS)?`)) {
+          for (const proj of promotedFromBudgetWithPending) {
+            await deductAllPendingMaterials(proj, true);
+          }
+          showToast('Baixa automática no estoque concluída!');
+        }
+      }
+    };
+
+    renderList();
+  }
+
   async function applyReplacementPricesToProject() {
     const p = getCurrentProject();
     if (!p) return;
@@ -5269,9 +6450,10 @@
   function buildBackupBlob() {
     const payload = {
       app: 'AtelieCrochePWA',
-      version: 3,
+      version: 4,
       exportedAt: new Date().toISOString(),
       settings: state.settings,
+      models: state.models,
       clients: state.clients,
       inventory: state.inventory,
       transactions: state.transactions,
@@ -5371,16 +6553,19 @@
         : (Array.isArray(data.yarns) ? data.yarns.map(convertV1YarnToInventory) : []);
       const txList = Array.isArray(data.transactions) ? data.transactions : [];
       const cliList = Array.isArray(data.clients) ? data.clients : [];
+      const modList = Array.isArray(data.models) ? data.models : [];
 
-      if (!confirm(`Restaurar ${data.projects.length} peça(s), ${cliList.length} cliente(s), ${invList.length} item(ns) no estoque e ${txList.length} lançamento(s)? Isso substituirá os dados atuais deste aparelho.`)) {
+      if (!confirm(`Restaurar ${data.projects.length} peça(s), ${modList.length} modelo(s), ${cliList.length} cliente(s), ${invList.length} item(ns) no estoque e ${txList.length} lançamento(s)? Isso substituirá os dados atuais deste aparelho.`)) {
         return;
       }
 
       await dbClear('projects');
+      await dbClear('models');
       await dbClear('clients');
       await dbClear('inventory');
       await dbClear('transactions');
       for (const proj of data.projects) await dbPut('projects', proj);
+      for (const mod of modList) await dbPut('models', mod);
       for (const cli of cliList) await dbPut('clients', cli);
       for (const inv of invList) await dbPut('inventory', inv);
       for (const tx of txList) await dbPut('transactions', tx);
@@ -5442,6 +6627,45 @@
         state.currentDetailTab = 'timer';
         switchView('detail', id);
       }
+    });
+
+    // Barra rápida na Lista de Peças (Modelos & Venda em Pacote)
+    document.getElementById('btnOpenModelsLibrary').addEventListener('click', () => openModelsLibraryModal());
+    document.getElementById('btnOpenMultiSale').addEventListener('click', () => openMultiSaleModal());
+
+    // Quantidade na Peça (×1, ×3, ×5...) & Salvar como Modelo
+    document.getElementById('btnQtyMinus').addEventListener('click', async () => {
+      const p = getCurrentProject();
+      if (!p) return;
+      const cur = getProjectQuantity(p);
+      if (cur > 1) await updateProjectQuantity(p, cur - 1);
+    });
+    document.getElementById('btnQtyPlus').addEventListener('click', async () => {
+      const p = getCurrentProject();
+      if (!p) return;
+      await updateProjectQuantity(p, getProjectQuantity(p) + 1);
+    });
+    document.getElementById('inpProjectQty').addEventListener('change', async (e) => {
+      const p = getCurrentProject();
+      if (!p) return;
+      const val = Math.max(1, Math.floor(Number(e.target.value) || 1));
+      e.target.value = val;
+      await updateProjectQuantity(p, val);
+    });
+    document.getElementById('chkTimePerUnit').addEventListener('change', async (e) => {
+      const p = getCurrentProject();
+      if (!p) return;
+      p.timeMode = e.target.checked ? 'unit' : 'total';
+      await saveProject(p, false);
+      renderPricingTab();
+    });
+    document.getElementById('btnSaveModelFromPricing').addEventListener('click', () => {
+      const p = getCurrentProject();
+      if (p) openSaveModelModal(p);
+    });
+    document.getElementById('btnSaveModelFromSpec').addEventListener('click', () => {
+      const p = getCurrentProject();
+      if (p) openSaveModelModal(p);
     });
 
     // Lista de Peças
@@ -6210,6 +7434,7 @@
   // =========================================================================
   async function loadAllData() {
     state.projects = await dbGetAll('projects');
+    state.models = await dbGetAll('models');
     state.clients = await dbGetAll('clients');
     state.inventory = await dbGetAll('inventory');
     state.transactions = await dbGetAll('transactions');
