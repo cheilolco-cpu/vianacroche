@@ -1,8 +1,8 @@
-const CACHE_NAME = 'atelie-croche-v3.7';
+const CACHE_NAME = 'atelie-croche-v3.8';
 const CORE_ASSETS = [
   './',
   './index.html',
-  './app.js?v=3.7',
+  './app.js?v=3.8',
   './manifest.json'
 ];
 

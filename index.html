@@ -876,12 +876,57 @@
       text-overflow: ellipsis;
     }
 
-    .quick-bar {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 8px;
-      margin-bottom: 12px;
+    .order-items-bar {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding: 2px 0 8px;
+      margin-bottom: 6px;
+      scrollbar-width: none;
+      align-items: center;
     }
+    .order-items-bar::-webkit-scrollbar { display: none; }
+    .order-item-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      border: 1.5px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 6px 11px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: pointer;
+      font-family: inherit;
+      flex-shrink: 0;
+    }
+    .order-item-chip.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    .order-item-chip.add-btn {
+      border-style: dashed;
+      border-color: var(--sage);
+      background: var(--sage-soft);
+      color: var(--sage-dark);
+    }
+    .item-context-banner {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 7px 11px;
+      margin-bottom: 10px;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .item-context-banner strong { color: var(--text); }
 
     .qty-box {
       display: flex;
@@ -938,7 +983,7 @@
       <button id="runningIndicator" class="badge-running hidden" title="Ir para peça em andamento">
         <span>●</span> <span id="runningIndicatorTime">00:00</span>
       </button>
-      <button id="btnTopAction" class="btn btn-primary btn-sm">+ Peça</button>
+      <button id="btnTopAction" class="btn btn-primary btn-sm">+ Pedido</button>
     </div>
   </header>
 
@@ -953,29 +998,40 @@
     </div>
 
     <!-- ================================================================ -->
-    <!-- VIEW 1: PEÇAS                                                    -->
+    <!-- VIEW 1: PEDIDOS & CATÁLOGO                                       -->
     <!-- ================================================================ -->
     <section id="viewProjects">
-      <div class="kpi-grid" id="dashboardKpis"></div>
-
-      <div class="quick-bar">
-        <button id="btnOpenModelsLibrary" class="btn btn-secondary btn-sm">⭐ Modelos Prontos (<span id="modelsCountBadge">0</span>)</button>
-        <button id="btnOpenMultiSale" class="btn btn-sage btn-sm">🛍️ Fechar Venda (Várias)</button>
+      <div class="subtabs" id="ordersModeTabs" style="margin-bottom:12px;">
+        <button class="subtab active" data-ordermode="orders">🛍️ Pedidos</button>
+        <button class="subtab" data-ordermode="catalog">⭐ Catálogo (<span id="catalogCountBadge">0</span>)</button>
       </div>
 
-      <div class="search-row">
-        <input type="search" id="searchInput" placeholder="Buscar peça, cliente ou fio..." />
+      <div id="subviewOrders">
+        <div class="kpi-grid" id="dashboardKpis"></div>
+
+        <div class="search-row">
+          <input type="search" id="searchInput" placeholder="Buscar pedido, cliente, peça ou fio..." />
+        </div>
+
+        <div class="chips" id="statusChips"></div>
+
+        <div id="projectsList"></div>
       </div>
 
-      <div class="chips" id="statusChips"></div>
-
-      <div id="projectsList"></div>
+      <div id="subviewCatalog" class="hidden">
+        <div class="search-row">
+          <input type="search" id="catalogSearchInput" placeholder="Buscar modelo no catálogo (ex: chaveiro, bolsa)..." />
+        </div>
+        <div id="catalogList"></div>
+      </div>
     </section>
 
     <!-- ================================================================ -->
-    <!-- VIEW 2: DETALHE DA PEÇA                                          -->
+    <!-- VIEW 2: DETALHE DO PEDIDO                                        -->
     <!-- ================================================================ -->
     <section id="viewDetail" class="hidden">
+      <div id="orderItemsBar" class="order-items-bar"></div>
+
       <div class="subtabs" id="detailTabs">
         <button class="subtab active" data-tab="timer">Cronômetro</button>
         <button class="subtab" data-tab="materials">Materiais</button>
@@ -986,6 +1042,7 @@
 
       <!-- TAB: Cronômetro & Contador -->
       <div id="tab-timer">
+        <div id="timerItemContext" class="item-context-banner hidden"></div>
         <div class="timer-box">
           <div id="stretchAlert" class="stretch-alert hidden">☕ Mais de 45 min seguidos — alongue as mãos e punhos!</div>
           <div class="timer-sub">Tempo total acumulado nesta peça</div>
@@ -1020,6 +1077,7 @@
 
       <!-- TAB: Materiais (Integrado ao Estoque PEPS + Promoção + Avulso) -->
       <div id="tab-materials" class="hidden">
+        <div id="matItemContext" class="item-context-banner hidden"></div>
         <div id="matReajusteAlert" class="alert-box hidden"></div>
         <div id="pendingDeductBanner" class="alert-box hidden"></div>
 
@@ -1150,30 +1208,27 @@
           <div class="promo-highlight hidden" id="pricePromoHighlight"></div>
         </div>
 
-        <div class="card">
+        <div class="card" id="orderItemsSummaryCard">
           <div class="card-title">
-            <span>Quantidade &amp; Precificação</span>
-            <button id="btnSaveModelFromPricing" type="button" class="btn btn-secondary btn-xs" title="Salvar esta peça como modelo pronto reutilizável">⭐ Salvar Modelo</button>
-          </div>
-
-          <div class="qty-box">
-            <div style="min-width:0;">
-              <div class="item-title" style="font-size:0.88rem;">Quantidade de peças</div>
-              <div class="item-sub" id="qtyUnitHint">1 unidade</div>
-            </div>
-            <div class="qty-stepper">
-              <button id="btnQtyMinus" type="button" class="btn btn-secondary" aria-label="Diminuir quantidade">−</button>
-              <input id="inpProjectQty" type="number" min="1" step="1" value="1" />
-              <button id="btnQtyPlus" type="button" class="btn btn-primary" aria-label="Aumentar quantidade">+</button>
+            <span id="orderItemsSummaryTitle">Peça do Pedido</span>
+            <div style="display:flex; gap:6px;">
+              <button id="btnAddItemFromPricing" type="button" class="btn btn-sage btn-xs">+ Peça</button>
+              <button id="btnSaveModelFromPricing" type="button" class="btn btn-secondary btn-xs" title="Salvar peça selecionada no Catálogo">⭐ Salvar no Catálogo</button>
             </div>
           </div>
 
-          <div id="qtyTimeModeRow" class="hidden" style="margin-top:-6px; margin-bottom:10px;">
+          <div id="orderItemsPricingList"></div>
+
+          <div id="qtyTimeModeRow" class="hidden" style="margin-top:8px;">
             <label class="checkbox-row" style="margin:0;">
               <input id="chkTimePerUnit" type="checkbox" checked />
               <span id="lblTimePerUnit">Tempo registrado é de 1 unidade (multiplicar pela quantidade)</span>
             </label>
           </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Parâmetros de Precificação do Pedido</div>
 
           <div class="form-grid">
             <div class="form-group">
@@ -1209,7 +1264,7 @@
           <div style="background:var(--surface-soft); border-radius:12px; padding:11px; margin-bottom:6px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
               <div>
-                <div class="item-title">Pagamentos desta Peça</div>
+                <div class="item-title">Pagamentos deste Pedido</div>
                 <div class="item-sub" id="balanceDueRow">Sinal recebido: R$ 0,00</div>
               </div>
               <button id="btnRecordPayment" class="btn btn-sage btn-sm">💰 Registrar Pagamento</button>
@@ -1252,17 +1307,17 @@
         </div>
       </div>
 
-      <!-- TAB: Ficha Técnica & Cliente -->
+      <!-- TAB: Ficha do Pedido & DNA da Peça -->
       <div id="tab-specs" class="hidden">
         <div class="card">
-          <div class="card-title">Dados Gerais &amp; Cliente</div>
+          <div class="card-title">Dados do Pedido &amp; Cliente</div>
           <div class="form-grid">
             <div class="form-group full">
-              <label for="specName">Nome da Peça</label>
+              <label for="specName">Título do Pedido</label>
               <input id="specName" type="text" />
             </div>
             <div class="form-group">
-              <label for="specStatus">Status</label>
+              <label for="specStatus">Status do Pedido</label>
               <select id="specStatus">
                 <option value="Em orçamento">Em orçamento</option>
                 <option value="Aguardando material">Aguardando material</option>
@@ -1289,7 +1344,7 @@
             <div id="specLinkedClientInfo" class="form-group full hidden" style="background:var(--surface-soft); border-radius:10px; padding:10px; font-size:0.82rem;"></div>
 
             <div class="form-group">
-              <label for="specClientName">Nome na peça</label>
+              <label for="specClientName">Nome no pedido</label>
               <input id="specClientName" type="text" placeholder="Opcional" />
             </div>
             <div class="form-group">
@@ -1300,8 +1355,15 @@
         </div>
 
         <div class="card">
-          <div class="card-title">DNA Técnico do Crochê</div>
+          <div class="card-title">
+            <span id="specDnaTitle">DNA Técnico da Peça</span>
+            <button id="btnRemoveActiveItem" type="button" class="btn btn-danger btn-xs hidden" title="Remover apenas esta peça do pedido">Remover peça</button>
+          </div>
           <div class="form-grid">
+            <div class="form-group full">
+              <label for="specItemName">Nome desta peça</label>
+              <input id="specItemName" type="text" />
+            </div>
             <div class="form-group">
               <label for="specNeedle">Agulha (mm)</label>
               <input id="specNeedle" type="text" placeholder="Ex: 5.5 mm" />
@@ -1335,19 +1397,21 @@
               <input id="specDimensions" type="text" placeholder="Ex: 24 cm × 30 cm × 10 cm" />
             </div>
           </div>
+          <button id="btnSaveModelFromSpec" class="btn btn-sage btn-block" style="margin-top:6px;">⭐ Salvar esta peça no Catálogo</button>
         </div>
 
         <div class="card" style="display:flex; flex-direction:column; gap:8px;">
-          <button id="btnSaveModelFromSpec" class="btn btn-sage btn-block">⭐ Salvar como Modelo Pronto (Catálogo)</button>
+          <button id="btnMergeOrder" class="btn btn-secondary btn-block">🔗 Agrupar / Mesclar outro pedido aqui</button>
           <div style="display:flex; gap:10px;">
-            <button id="btnDuplicateProject" class="btn btn-secondary" style="flex:1;">Duplicar Peça</button>
-            <button id="btnDeleteProject" class="btn btn-danger" style="flex:1;">Excluir Peça</button>
+            <button id="btnDuplicateProject" class="btn btn-secondary" style="flex:1;">Duplicar Pedido</button>
+            <button id="btnDeleteProject" class="btn btn-danger" style="flex:1;">Excluir Pedido</button>
           </div>
         </div>
       </div>
 
       <!-- TAB: Receita & Fotos -->
       <div id="tab-recipe" class="hidden">
+        <div id="recipeItemContext" class="item-context-banner hidden"></div>
         <div class="card">
           <div class="card-title">Receita &amp; Cuidados</div>
           <div class="form-group">
@@ -1404,18 +1468,37 @@
     </section>
 
     <!-- ================================================================ -->
-    <!-- VIEW 4: ESTOQUE / CATÁLOGO (PEPS + PROMOÇÃO + FOTOS + LINKS)     -->
+    <!-- VIEW 4: ESTOQUE (PRODUTOS PEPS + HISTÓRICO DE BAIXAS)            -->
     <!-- ================================================================ -->
     <section id="viewStock" class="hidden">
-      <div class="kpi-grid" id="stockKpis"></div>
-
-      <div class="search-row">
-        <input type="search" id="stockSearchInput" placeholder="Buscar fio, fecho, zíper, metal, cor..." />
+      <div class="subtabs" id="stockModeTabs" style="margin-bottom:12px;">
+        <button class="subtab active" data-stockmode="products">📦 Produtos</button>
+        <button class="subtab" data-stockmode="history">📉 Histórico de Baixas (<span id="stockMovCountBadge">0</span>)</button>
       </div>
 
-      <div class="chips" id="stockFilterChips"></div>
+      <div id="subviewStockProducts">
+        <div class="kpi-grid" id="stockKpis"></div>
 
-      <div id="stockList"></div>
+        <div class="search-row">
+          <input type="search" id="stockSearchInput" placeholder="Buscar fio, fecho, zíper, metal, cor..." />
+        </div>
+
+        <div class="chips" id="stockFilterChips"></div>
+
+        <div id="stockList"></div>
+      </div>
+
+      <div id="subviewStockHistory" class="hidden">
+        <div class="kpi-grid" id="stockHistoryKpis"></div>
+
+        <div class="search-row">
+          <input type="search" id="stockHistSearchInput" placeholder="Buscar produto, pedido, peça ou motivo..." />
+        </div>
+
+        <div class="chips" id="stockHistFilterChips"></div>
+
+        <div id="stockHistoryList"></div>
+      </div>
     </section>
 
     <!-- ================================================================ -->
@@ -1563,8 +1646,8 @@
   <!-- Bottom Navigation (5 Abas) -->
   <nav class="bottom-nav" id="bottomNav">
     <button class="nav-btn active" data-nav="projects">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
-      <span>Peças</span>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+      <span>Pedidos</span>
     </button>
     <button class="nav-btn" data-nav="clients">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
@@ -1592,6 +1675,6 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./app.js?v=3.7"></script>
+  <script src="./app.js?v=3.8"></script>
 </body>
 </html>
