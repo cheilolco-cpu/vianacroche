@@ -717,6 +717,7 @@
       modelId: '',
       quantity: 1,
       timeMode: 'unit',
+      fixedUnitPrice: 0,
       needleMm: '',
       difficulty: 'Intermediário',
       yarnType: '',
@@ -744,6 +745,7 @@
         if (!it.id) it.id = uid();
         it.quantity = Math.max(1, Math.floor(Number(it.quantity) || 1));
         if (!it.timeMode) it.timeMode = 'unit';
+        it.fixedUnitPrice = Math.max(0, Number(it.fixedUnitPrice) || 0);
         if (!Array.isArray(it.materials)) it.materials = [];
         if (!Array.isArray(it.sessions)) it.sessions = [];
         if (!Array.isArray(it.images)) it.images = [];
@@ -933,8 +935,18 @@
     const priceBeforeFee = totalCost + profitValue;
 
     const salesFeePct = Math.min(90, Math.max(0, Number(order.salesFeePercent) || 0));
-    const suggestedPrice = salesFeePct > 0 ? priceBeforeFee / (1 - salesFeePct / 100) : priceBeforeFee;
-    const unitSuggestedPrice = suggestedPrice / quantity;
+    const formulaPrice = salesFeePct > 0 ? priceBeforeFee / (1 - salesFeePct / 100) : priceBeforeFee;
+    const unitFormulaPrice = formulaPrice / quantity;
+
+    const fixedUnitPrice = Math.max(0, Number(item.fixedUnitPrice) || 0);
+    const hasFixedPrice = fixedUnitPrice > 0.0001;
+    const suggestedPrice = hasFixedPrice ? Number((fixedUnitPrice * quantity).toFixed(2)) : formulaPrice;
+    const unitSuggestedPrice = hasFixedPrice ? fixedUnitPrice : unitFormulaPrice;
+
+    const salesFeeOnSuggested = suggestedPrice * (salesFeePct / 100);
+    const realContribution = suggestedPrice - salesFeeOnSuggested - realMaterialsCost;
+    const realMarginPct = suggestedPrice > 0.001 ? (realContribution / suggestedPrice) * 100 : 0;
+    const realHourlyGain = hours > 0.001 ? realContribution / hours : null;
 
     return {
       quantity,
@@ -953,8 +965,15 @@
       totalCost,
       profitValue,
       priceBeforeFee,
+      formulaPrice,
+      unitFormulaPrice,
+      fixedUnitPrice,
+      hasFixedPrice,
       suggestedPrice,
-      unitSuggestedPrice
+      unitSuggestedPrice,
+      realContribution,
+      realMarginPct,
+      realHourlyGain
     };
   }
 
@@ -982,7 +1001,10 @@
     const priceBeforeFee = totalCost + profitValue;
 
     const salesFeePct = Math.min(90, Math.max(0, Number(order.salesFeePercent) || 0));
-    const suggestedPrice = salesFeePct > 0 ? priceBeforeFee / (1 - salesFeePct / 100) : priceBeforeFee;
+    const formulaTotalPrice = itemsBreakdown.reduce((s, x) => s + x.calc.formulaPrice, 0);
+    const suggestedPrice = itemsBreakdown.reduce((s, x) => s + x.calc.suggestedPrice, 0);
+    const hasAnyFixedItem = itemsBreakdown.some((x) => x.calc.hasFixedPrice);
+    const allItemsFixed = itemsBreakdown.length > 0 && itemsBreakdown.every((x) => x.calc.hasFixedPrice);
 
     const override = Number(order.salePriceOverride) || 0;
     const rawDiscountPct = Math.min(100, Math.max(0, Number(order.discountPercent) || 0));
@@ -1001,6 +1023,9 @@
     const salesFeeAmount = finalPrice * (salesFeePct / 100);
     const discountAmount = suggestedPrice - finalPrice;
     const effectiveDiscountPct = suggestedPrice > 0.001 ? ((suggestedPrice - finalPrice) / suggestedPrice) * 100 : 0;
+    const realContributionTotal = finalPrice - salesFeeAmount - realMaterialsCost;
+    const realContributionMarginPct = finalPrice > 0.001 ? (realContributionTotal / finalPrice) * 100 : 0;
+    const realHourlyGain = hours > 0.001 ? realContributionTotal / hours : null;
     const realProfitTotal = finalPrice - salesFeeAmount - realMaterialsCost - laborCost - overheadCost;
 
     const depositPaid = getProjectPaidTotal(order);
@@ -1010,6 +1035,10 @@
     itemsBreakdown.forEach((entry) => {
       entry.calc.finalPrice = entry.calc.suggestedPrice * priceFactor;
       entry.calc.unitFinalPrice = entry.calc.finalPrice / entry.calc.quantity;
+      entry.calc.finalSalesFee = entry.calc.finalPrice * (salesFeePct / 100);
+      entry.calc.finalRealContribution = entry.calc.finalPrice - entry.calc.finalSalesFee - entry.calc.realMaterialsCost;
+      entry.calc.finalRealMarginPct = entry.calc.finalPrice > 0.001 ? (entry.calc.finalRealContribution / entry.calc.finalPrice) * 100 : 0;
+      entry.calc.finalRealHourlyGain = entry.calc.hours > 0.001 ? entry.calc.finalRealContribution / entry.calc.hours : null;
     });
 
     const singleUnitFinalPrice = totalUnits > 0 ? finalPrice / totalUnits : finalPrice;
@@ -1030,8 +1059,14 @@
       totalCost,
       profitValue,
       priceBeforeFee,
+      formulaTotalPrice,
+      hasAnyFixedItem,
+      allItemsFixed,
       salesFeePct,
       salesFeeAmount,
+      realContributionTotal,
+      realContributionMarginPct,
+      realHourlyGain,
       realProfitTotal,
       suggestedPrice,
       finalPrice,
@@ -1479,7 +1514,7 @@
         <div class="empty-state card">
           <div style="font-size:2.4rem;">⭐</div>
           <h3>Seu Catálogo está vazio</h3>
-          <p>Toque em <strong>+ Modelo</strong> no topo ou use <strong>⭐ Salvar no Catálogo</strong> dentro de qualquer peça já montada para reutilizar materiais, embalagem e receita quando quiser.</p>
+          <p>Toque em <strong>+ Modelo</strong> no topo ou use <strong>⭐ Salvar no Catálogo</strong> dentro de qualquer peça já montada para reutilizar materiais, preço fixo e receita quando quiser.</p>
         </div>
       `;
       return;
@@ -1488,6 +1523,17 @@
     listEl.innerHTML = list.map((mod) => {
       const ev = evaluateModelPricing(mod);
       const cover = mod.images && mod.images.length > 0 ? mod.images[0].dataUrl : null;
+      const modePill = ev.hasFixedPrice
+        ? '<span class="status-pill blue">📌 Preço Fixo</span>'
+        : '<span class="status-pill">🧮 Fórmula</span>';
+      const profitColor = ev.realContribution >= 0 ? 'var(--sage)' : 'var(--danger)';
+      const hourlyPart = ev.realHourlyGain !== null ? ` · <strong>${formatBRL(ev.realHourlyGain)}/h</strong>` : '';
+      const stockChangeNote = ev.updatedCount > 0
+        ? (ev.hasFixedPrice
+            ? '<div class="item-sub" style="color:var(--amber);font-weight:600;">⚠️ Material mudou no estoque — confira se o preço fixo compensa</div>'
+            : '<div class="item-sub" style="color:var(--blue);font-weight:600;">↻ Preço recalculado pelo estoque atual</div>')
+        : '';
+
       return `
         <div class="stock-card">
           <div class="stock-top">
@@ -1496,13 +1542,20 @@
             </div>
             <div class="project-meta">
               <div class="project-name">${escapeHtml(mod.name)}</div>
+              <div style="display:flex; gap:5px; flex-wrap:wrap; margin:2px 0 4px;">
+                ${modePill}
+                <span class="status-pill">📦 ${(mod.materials || []).length} mat.</span>
+              </div>
               ${mod.notes ? `<div class="item-sub">${escapeHtml(mod.notes)}</div>` : ''}
               <div class="project-stats" style="margin-top:4px;">
                 <span>💰 <strong>${formatBRL(ev.suggestedUnitPrice)}</strong>/un</span>
                 <span>⏱ <strong>${formatShortDuration(ev.durationMs)}</strong>/un</span>
-                <span>📦 ${(mod.materials || []).length} mat.</span>
               </div>
-              ${ev.updatedCount > 0 ? '<div class="item-sub" style="color:var(--blue);font-weight:600;">↻ Preço recalculado pelo estoque atual</div>' : ''}
+              <div class="item-sub" style="margin-top:3px;">
+                Lucro real: <strong style="color:${profitColor};">${formatBRL(ev.realContribution)}</strong> (${ev.realMarginPct.toFixed(0)}%)${hourlyPart}
+                ${ev.hasFixedPrice ? ` · Fórmula: ${formatBRL(ev.formulaUnitPrice)}` : ''}
+              </div>
+              ${stockChangeNote}
             </div>
           </div>
           <div class="stock-actions">
@@ -2233,28 +2286,44 @@
     if (titleEl) {
       titleEl.textContent = c.itemCount > 1
         ? `Peças do Pedido (${c.itemCount} itens · ${c.totalUnits} un)`
-        : 'Quantidade da Peça';
+        : 'Peça & Preço Unitário';
     }
 
     listEl.innerHTML = c.itemsBreakdown.map(({ item, calc }) => {
       const isAct = active && item.id === active.id;
+      const modePill = calc.hasFixedPrice
+        ? '<span class="status-pill blue">📌 Fixo</span>'
+        : '<span class="status-pill">🧮 Fórmula</span>';
+      const profitColor = calc.finalRealContribution >= 0 ? 'var(--sage)' : 'var(--danger)';
+      const hourlyTxt = calc.finalRealHourlyGain !== null ? ` · ${formatBRL(calc.finalRealHourlyGain)}/h` : '';
+      const priceMain = calc.quantity > 1
+        ? `<strong>${formatBRL(calc.unitFinalPrice)}</strong>/un × ${calc.quantity} = <strong>${formatBRL(calc.finalPrice)}</strong>`
+        : `<strong>${formatBRL(calc.finalPrice)}</strong> · ⏱ ${formatShortDuration(calc.totalMs)}`;
+      const profitLine = `Lucro real: <strong style="color:${profitColor};">${formatBRL(calc.finalRealContribution)}</strong> (${calc.finalRealMarginPct.toFixed(0)}%)${hourlyTxt}`;
+
       return `
-        <div class="qty-box" style="margin-bottom:8px; ${isAct && c.itemCount > 1 ? 'border-color:var(--primary); background:var(--primary-soft);' : ''}">
-          <div style="min-width:0; flex:1; cursor:pointer;" data-focus-item="${escapeHtml(item.id)}">
-            <div class="item-title" style="font-size:0.88rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-              ${escapeHtml(item.name || 'Peça')}
+        <div class="order-item-price-card ${isAct && c.itemCount > 1 ? 'active-focus' : ''}">
+          <div class="order-item-price-top">
+            <div style="min-width:0; flex:1; cursor:pointer;" data-focus-item="${escapeHtml(item.id)}">
+              <div class="item-title" style="font-size:0.88rem; display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(item.name || 'Peça')}</span>
+                ${modePill}
+              </div>
+              <div class="item-sub">${priceMain}</div>
             </div>
-            <div class="item-sub">
-              ${calc.quantity > 1
-                ? `<strong>${formatBRL(calc.unitFinalPrice)}</strong>/un × ${calc.quantity} = <strong>${formatBRL(calc.finalPrice)}</strong>`
-                : `<strong>${formatBRL(calc.finalPrice)}</strong> · ⏱ ${formatShortDuration(calc.totalMs)}`
-              }
+            <div class="qty-stepper">
+              <button type="button" class="btn btn-secondary" data-item-qty-dec="${escapeHtml(item.id)}" aria-label="Diminuir">−</button>
+              <input type="number" min="1" step="1" value="${calc.quantity}" data-item-qty-inp="${escapeHtml(item.id)}" />
+              <button type="button" class="btn btn-primary" data-item-qty-inc="${escapeHtml(item.id)}" aria-label="Aumentar">+</button>
             </div>
           </div>
-          <div class="qty-stepper">
-            <button type="button" class="btn btn-secondary" data-item-qty-dec="${escapeHtml(item.id)}" aria-label="Diminuir">−</button>
-            <input type="number" min="1" step="1" value="${calc.quantity}" data-item-qty-inp="${escapeHtml(item.id)}" />
-            <button type="button" class="btn btn-primary" data-item-qty-inc="${escapeHtml(item.id)}" aria-label="Aumentar">+</button>
+          <div class="order-item-price-bottom">
+            <div class="item-sub" style="min-width:0; flex:1;">
+              ${profitLine}${calc.hasFixedPrice ? ` <span style="opacity:0.8;">(fórm. ${formatBRL(calc.unitFormulaPrice)}/un)</span>` : ''}
+            </div>
+            <button type="button" class="btn btn-secondary btn-xs" data-edit-item-price="${escapeHtml(item.id)}" title="Definir ou alterar preço unitário desta peça">
+              💲 ${calc.hasFixedPrice ? 'Editar fixo' : 'Preço/un'}
+            </button>
           </div>
         </div>
       `;
@@ -2277,40 +2346,159 @@
     }
   }
 
+  function openEditItemPriceModal(order, pieceItem) {
+    if (!order || !pieceItem) return;
+    const qty = getItemQuantity(pieceItem);
+    const baseCalc = calculateItemPricing(order, pieceItem);
+    const salesFeePct = Math.min(90, Math.max(0, Number(order.salesFeePercent) || 0));
+
+    openModal(`
+      <h3 style="margin:0 0 4px;">💲 Preço Unitário — ${escapeHtml(pieceItem.name)}</h3>
+      <p class="item-sub" style="margin:0 0 12px;">
+        Quantidade no pedido: <strong>×${qty}</strong> · Tempo: <strong>${formatShortDuration(baseCalc.totalMs)}</strong>
+      </p>
+
+      <div style="background:var(--surface-soft); border-radius:12px; padding:10px 12px; margin-bottom:12px; font-size:0.83rem;">
+        <div>Custo real de materiais: <strong>${formatBRL(baseCalc.unitRealMaterialsCost)}/un</strong> ${qty > 1 ? `(${formatBRL(baseCalc.realMaterialsCost)} total)` : ''}</div>
+        <div style="margin-top:3px;">Cálculo automático pela fórmula: <strong>${formatBRL(baseCalc.unitFormulaPrice)}/un</strong> ${qty > 1 ? `(${formatBRL(baseCalc.formulaPrice)} total)` : ''}</div>
+      </div>
+
+      <div class="form-group">
+        <label for="edItemFixedPrice">Preço fixo de venda desta peça (R$ / unidade)</label>
+        <input id="edItemFixedPrice" type="number" step="0.5" min="0" value="${baseCalc.hasFixedPrice ? baseCalc.fixedUnitPrice.toFixed(2) : ''}" placeholder="Vazio = usar cálculo automático" autofocus />
+        <div class="item-sub" style="margin-top:4px;">Ao fixar o preço, ganhar velocidade no crochê aumenta seu lucro e ganho/hora sem baixar o valor cobrado.</div>
+      </div>
+
+      <div id="edItemProfitPreview" style="background:var(--sage-soft); border:1px solid #C8DFD0; border-radius:12px; padding:10px 12px; margin-bottom:12px; font-size:0.83rem;"></div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button id="btnUseAutoFormulaItem" type="button" class="btn btn-secondary" style="flex:1;">Usar fórmula</button>
+        <button id="btnSaveItemPrice" type="button" class="btn btn-sage" style="flex:1;">Salvar preço</button>
+      </div>
+    `);
+
+    const updatePreview = () => {
+      const raw = document.getElementById('edItemFixedPrice').value.trim();
+      const val = raw !== '' ? Math.max(0, Number(raw) || 0) : 0;
+      const isFix = val > 0.0001;
+      const unitP = isFix ? val : baseCalc.unitFormulaPrice;
+      const totP = unitP * qty;
+      const fee = totP * (salesFeePct / 100);
+      const contrib = totP - fee - baseCalc.realMaterialsCost;
+      const margin = totP > 0.001 ? (contrib / totP) * 100 : 0;
+      const hourly = baseCalc.hours > 0.001 ? contrib / baseCalc.hours : null;
+
+      const box = document.getElementById('edItemProfitPreview');
+      const warnLow = contrib < 0
+        ? '<div style="color:var(--danger);font-weight:700;margin-top:4px;">⚠️ Atenção: abaixo do custo real de materiais!</div>'
+        : '';
+
+      box.innerHTML = `
+        <div><strong>${isFix ? '📌 Preço Fixo' : '🧮 Cálculo Automático'}:</strong> ${formatBRL(unitP)}/un ${qty > 1 ? `× ${qty} = <strong>${formatBRL(totP)}</strong>` : ''}</div>
+        <div style="margin-top:4px;">📈 <strong>Lucro real${salesFeePct > 0 ? ' (após mat. e taxa)' : ' (após materiais)'}:</strong> <strong style="color:${contrib >= 0 ? 'var(--sage-dark)' : 'var(--danger)'};">${formatBRL(contrib)}</strong> (${margin.toFixed(1).replace('.', ',')}%)${qty > 1 ? ` · ${formatBRL(contrib / qty)}/un` : ''}</div>
+        ${hourly !== null ? `<div style="margin-top:3px;">⏱ <strong>Ganho real por hora:</strong> ${formatBRL(hourly)}/h</div>` : ''}
+        ${warnLow}
+      `;
+    };
+
+    updatePreview();
+    document.getElementById('edItemFixedPrice').oninput = updatePreview;
+
+    document.getElementById('btnUseAutoFormulaItem').onclick = async () => {
+      pieceItem.fixedUnitPrice = 0;
+      await saveProject(order);
+      closeModal();
+      renderPricingTab();
+      showToast(`"${pieceItem.name}" voltou para o cálculo automático.`);
+    };
+
+    document.getElementById('btnSaveItemPrice').onclick = async () => {
+      const raw = document.getElementById('edItemFixedPrice').value.trim();
+      const val = raw !== '' ? Math.max(0, Number(raw) || 0) : 0;
+      pieceItem.fixedUnitPrice = val > 0 ? Number(val.toFixed(2)) : 0;
+      await saveProject(order);
+      closeModal();
+      renderPricingTab();
+      showToast(pieceItem.fixedUnitPrice > 0
+        ? `Preço fixo de "${pieceItem.name}": ${formatBRL(pieceItem.fixedUnitPrice)}/un`
+        : `"${pieceItem.name}" voltou para o cálculo automático.`);
+    };
+  }
+
   function renderPricingHeroOnly() {
     const order = getCurrentProject();
     if (!order) return;
     const c = calculatePricing(order);
 
-    let heroLabel = c.itemCount > 1
-      ? `Total do Pedido (${c.itemCount} itens · ${c.totalUnits} peças)`
-      : (c.totalUnits > 1 ? `Preço Total (${c.totalUnits} un · ${formatBRL(c.unitFinalPrice)} / un)` : 'Preço de Venda Sugerido');
-
+    let heroLabel;
     if (c.hasOverride && c.discountAmount > 0.01) {
-      heroLabel = `Total c/ Desconto (Sugerido: ${formatBRL(c.suggestedPrice)})`;
+      heroLabel = `Total c/ Desconto (Base: ${formatBRL(c.suggestedPrice)})`;
     } else if (c.hasOverride) {
-      heroLabel = `Valor Final Fechado (Sugerido: ${formatBRL(c.suggestedPrice)})`;
+      heroLabel = `Valor Final Fechado (Base: ${formatBRL(c.suggestedPrice)})`;
+    } else if (c.allItemsFixed) {
+      heroLabel = c.itemCount > 1
+        ? `Total Preço Fixo (${c.itemCount} itens · ${c.totalUnits} peças)`
+        : (c.totalUnits > 1 ? `Preço Fixo (${c.totalUnits} un · ${formatBRL(c.unitFinalPrice)} / un)` : 'Preço Fixo de Venda');
+    } else {
+      heroLabel = c.itemCount > 1
+        ? `Total do Pedido (${c.itemCount} itens · ${c.totalUnits} peças)`
+        : (c.totalUnits > 1 ? `Preço Total (${c.totalUnits} un · ${formatBRL(c.unitFinalPrice)} / un)` : 'Preço de Venda Sugerido');
     }
 
     document.getElementById('priceHeroLabel').textContent = heroLabel;
     document.getElementById('priceSuggested').textContent = formatBRL(c.finalPrice);
-    document.getElementById('priceBreakdown').innerHTML = `
-      <div>Materiais${c.totalUnits > 1 ? ` (${c.totalUnits} un)` : ' (orç.)'}: <strong>${formatBRL(c.quoteMaterialsCost)}</strong></div>
-      <div>Mão de obra (${c.hours.toFixed(2)}h): <strong>${formatBRL(c.laborCost)}</strong></div>
-      <div>Custos fixos (${order.overheadPercent || 0}%): <strong>${formatBRL(c.overheadCost)}</strong></div>
-      <div>Lucro (${order.profitMargin || 0}%): <strong>${formatBRL(c.profitValue)}</strong></div>
-      ${c.salesFeePct > 0 ? `<div style="grid-column:1/-1;">Taxa venda/cartão (${c.salesFeePct}% por fora): <strong>${formatBRL(c.salesFeeAmount)}</strong> · Líquido recebido: <strong>${formatBRL(c.finalPrice - c.salesFeeAmount)}</strong></div>` : ''}
-    `;
+
+    if (c.allItemsFixed) {
+      document.getElementById('priceBreakdown').innerHTML = `
+        <div>Custo real mat.${c.totalUnits > 1 ? ` (${c.totalUnits} un)` : ''}: <strong>${formatBRL(c.realMaterialsCost)}</strong></div>
+        <div>Tempo registrado: <strong>${formatShortDuration(c.totalMs)}</strong></div>
+        <div>Lucro real (${c.realContributionMarginPct.toFixed(0)}%): <strong>${formatBRL(c.realContributionTotal)}</strong></div>
+        <div>Ganho/hora real: <strong>${c.realHourlyGain !== null ? `${formatBRL(c.realHourlyGain)}/h` : '—'}</strong></div>
+        ${c.salesFeePct > 0 ? `<div style="grid-column:1/-1;">Taxa venda/cartão (${c.salesFeePct}%): <strong>${formatBRL(c.salesFeeAmount)}</strong> · Líquido recebido: <strong>${formatBRL(c.finalPrice - c.salesFeeAmount)}</strong></div>` : ''}
+      `;
+    } else {
+      document.getElementById('priceBreakdown').innerHTML = `
+        <div>Materiais${c.totalUnits > 1 ? ` (${c.totalUnits} un)` : ' (orç.)'}: <strong>${formatBRL(c.quoteMaterialsCost)}</strong></div>
+        <div>Mão de obra (${c.hours.toFixed(2)}h): <strong>${formatBRL(c.laborCost)}</strong></div>
+        <div>Custos fixos (${order.overheadPercent || 0}%): <strong>${formatBRL(c.overheadCost)}</strong></div>
+        <div>Lucro fórmula (${order.profitMargin || 0}%): <strong>${formatBRL(c.profitValue)}</strong></div>
+        ${c.salesFeePct > 0 ? `<div style="grid-column:1/-1;">Taxa venda/cartão (${c.salesFeePct}%): <strong>${formatBRL(c.salesFeeAmount)}</strong> · Líquido recebido: <strong>${formatBRL(c.finalPrice - c.salesFeeAmount)}</strong></div>` : ''}
+      `;
+    }
 
     renderOrderItemsPricingList(order, c);
+
+    const realProfEl = document.getElementById('priceRealProfitHighlight');
+    if (realProfEl) {
+      if (c.allItemsFixed) {
+        const diffVsFormula = c.finalPrice - c.formulaTotalPrice;
+        if (c.formulaTotalPrice > 0.04 && diffVsFormula > 0.04) {
+          realProfEl.innerHTML = `✨ <strong>+${formatBRL(diffVsFormula)} acima da fórmula</strong> (referência por hora: ${formatBRL(c.formulaTotalPrice)})`;
+          realProfEl.classList.remove('hidden');
+        } else if (c.formulaTotalPrice > 0.04) {
+          realProfEl.innerHTML = `🧮 Referência pela fórmula por hora: <strong>${formatBRL(c.formulaTotalPrice)}</strong>`;
+          realProfEl.classList.remove('hidden');
+        } else {
+          realProfEl.classList.add('hidden');
+          realProfEl.innerHTML = '';
+        }
+      } else if (c.finalPrice > 0.01) {
+        const hStr = c.realHourlyGain !== null ? ` · Ganho/h real: <strong>${formatBRL(c.realHourlyGain)}/h</strong>` : '';
+        realProfEl.innerHTML = `📈 <strong>Lucro real (após mat.${c.salesFeePct > 0 ? ' e taxa' : ''}): ${formatBRL(c.realContributionTotal)}</strong> (${c.realContributionMarginPct.toFixed(0)}%)${hStr}`;
+        realProfEl.classList.remove('hidden');
+      } else {
+        realProfEl.classList.add('hidden');
+        realProfEl.innerHTML = '';
+      }
+    }
 
     const discEl = document.getElementById('priceDiscountHighlight');
     if (discEl) {
       if (c.hasOverride && c.discountAmount > 0.01) {
-        discEl.innerHTML = `🔻 <strong>Desconto dado: ${c.effectiveDiscountPct.toFixed(1).replace('.', ',')}%</strong> (−${formatBRL(c.discountAmount)}) · Lucro líquido após desconto: <strong>${formatBRL(c.realProfitTotal)}</strong>`;
+        discEl.innerHTML = `🔻 <strong>Desconto dado: ${c.effectiveDiscountPct.toFixed(1).replace('.', ',')}%</strong> (−${formatBRL(c.discountAmount)}) · Lucro real após desconto: <strong>${formatBRL(c.realContributionTotal)}</strong>`;
         discEl.classList.remove('hidden');
       } else if (c.hasOverride && c.discountAmount < -0.01) {
-        discEl.innerHTML = `📈 <strong>Acréscimo sobre o sugerido: +${Math.abs(c.effectiveDiscountPct).toFixed(1).replace('.', ',')}%</strong> (+${formatBRL(Math.abs(c.discountAmount))})`;
+        discEl.innerHTML = `📈 <strong>Acréscimo no pedido: +${Math.abs(c.effectiveDiscountPct).toFixed(1).replace('.', ',')}%</strong> (+${formatBRL(Math.abs(c.discountAmount))})`;
         discEl.classList.remove('hidden');
       } else {
         discEl.classList.add('hidden');
@@ -2320,7 +2508,7 @@
 
     const promoEl = document.getElementById('pricePromoHighlight');
     if (c.promoSavings > 0.04) {
-      promoEl.innerHTML = `🏷️ <strong>Ganho extra de promoção: +${formatBRL(c.promoSavings)}</strong> (custo real pago: ${formatBRL(c.realMaterialsCost)}) · Lucro real total: <strong>${formatBRL(c.realProfitTotal)}</strong>`;
+      promoEl.innerHTML = `🏷️ <strong>Ganho extra de promoção: +${formatBRL(c.promoSavings)}</strong> (custo real pago: ${formatBRL(c.realMaterialsCost)})`;
       promoEl.classList.remove('hidden');
     } else {
       promoEl.classList.add('hidden');
@@ -3495,7 +3683,11 @@
             <input id="newProjQty" type="number" min="1" step="1" value="1" />
           </div>
           <div class="form-group">
-            <label for="newProjNeedle">Agulha (mm)</label>
+            <label for="newProjFixedPrice">Preço fixo/un (R$ — opc.)</label>
+            <input id="newProjFixedPrice" type="number" step="0.5" min="0" placeholder="Vazio = automático" />
+          </div>
+          <div class="form-group full">
+            <label for="newProjNeedle">Agulha (mm — opcional)</label>
             <input id="newProjNeedle" type="text" placeholder="Ex: 5.5 mm" />
           </div>
         </div>
@@ -3516,6 +3708,7 @@
         if (mod) {
           document.getElementById('newProjName').value = mod.name || '';
           document.getElementById('newProjNeedle').value = mod.needleMm || '';
+          document.getElementById('newProjFixedPrice').value = Number(mod.fixedUnitPrice) > 0 ? Number(mod.fixedUnitPrice).toFixed(2) : '';
         }
       };
     }
@@ -3554,8 +3747,12 @@
         careInstructions: state.settings.careDefault
       };
 
+      const fixedPriceVal = Math.max(0, Number(document.getElementById('newProjFixedPrice').value) || 0);
       if (chosenMod) {
         firstItem = buildOrderItemFromModel(chosenMod, qty, name);
+        if (document.getElementById('newProjFixedPrice').value.trim() !== '') {
+          firstItem.fixedUnitPrice = fixedPriceVal > 0 ? Number(fixedPriceVal.toFixed(2)) : 0;
+        }
         orderPricing = {
           hourlyRate: chosenMod.hourlyRate ?? state.settings.hourlyRate,
           overheadPercent: chosenMod.overheadPercent ?? state.settings.overheadPercent,
@@ -3567,6 +3764,7 @@
         firstItem = createEmptyOrderItem({
           name,
           quantity: qty,
+          fixedUnitPrice: fixedPriceVal > 0 ? Number(fixedPriceVal.toFixed(2)) : 0,
           needleMm: document.getElementById('newProjNeedle').value.trim(),
           careInstructions: state.settings.careDefault
         });
@@ -3824,7 +4022,7 @@
     if (isEdit) {
       document.getElementById('btnDelStk').onclick = async () => {
         const linkedTxs = state.transactions.filter((t) => t.stockItemId === editItem.id);
-        const linkedProjs = state.projects.filter((p) => (p.materials || []).some((m) => m.stockItemId === editItem.id));
+        const linkedProjs = state.projects.filter((p) => getOrderItems(p).some((it) => (it.materials || []).some((m) => m.stockItemId === editItem.id)));
 
         if (linkedTxs.length === 0 && linkedProjs.length === 0) {
           if (!confirm(`Excluir "${editItem.name}" do estoque?`)) return;
@@ -3840,7 +4038,7 @@
         openModal(`
           <h3 style="margin:0 0 8px;">Excluir "${escapeHtml(editItem.name)}"?</h3>
           <p class="item-sub" style="margin:0 0 12px;">
-            ${linkedProjs.length > 0 ? `• Usado em <strong>${linkedProjs.length} ${linkedProjs.length === 1 ? 'peça' : 'peças'}</strong> (os custos nas peças serão mantidos).<br />` : ''}
+            ${linkedProjs.length > 0 ? `• Usado em <strong>${linkedProjs.length} ${linkedProjs.length === 1 ? 'pedido' : 'pedidos'}</strong> (os custos nos pedidos serão mantidos).<br />` : ''}
             ${linkedTxs.length > 0 ? `• Possui <strong>${linkedTxs.length} ${linkedTxs.length === 1 ? 'lançamento' : 'lançamentos'}</strong> no Financeiro.` : ''}
           </p>
           ${linkedTxs.length > 0 ? `
@@ -6350,7 +6548,7 @@
   }
 
   // =========================================================================
-  // 17B. CATÁLOGO DE MODELOS PRONTOS (EDITÁVEL) + ADICIONAR / MESCLAR PEÇAS NO PEDIDO
+  // 17B. CATÁLOGO DE MODELOS PRONTOS (PREÇO FIXO OU FÓRMULA) + ADICIONAR PEÇAS
   // =========================================================================
   function evaluateModelPricing(model) {
     let realMaterialsCost = 0;
@@ -6400,15 +6598,35 @@
     const profitValue = totalCost * (profitPct / 100);
     const priceBeforeFee = totalCost + profitValue;
     const salesFeePct = Math.min(90, Math.max(0, Number(model.salesFeePercent ?? state.settings.salesFeePercent) || 0));
-    const suggestedUnitPrice = salesFeePct > 0 ? priceBeforeFee / (1 - salesFeePct / 100) : priceBeforeFee;
+    const formulaUnitPrice = salesFeePct > 0 ? priceBeforeFee / (1 - salesFeePct / 100) : priceBeforeFee;
+
+    const fixedUnitPrice = Math.max(0, Number(model.fixedUnitPrice) || 0);
+    const hasFixedPrice = fixedUnitPrice > 0.0001;
+    const suggestedUnitPrice = hasFixedPrice ? fixedUnitPrice : formulaUnitPrice;
+
+    const salesFeeAmount = suggestedUnitPrice * (salesFeePct / 100);
+    const realContribution = suggestedUnitPrice - salesFeeAmount - realMaterialsCost;
+    const realMarginPct = suggestedUnitPrice > 0.001 ? (realContribution / suggestedUnitPrice) * 100 : 0;
+    const realHourlyGain = hours > 0.001 ? realContribution / hours : null;
+    const realNetProfit = suggestedUnitPrice - salesFeeAmount - realMaterialsCost - laborCost - overheadCost;
 
     return {
       resolvedMaterials,
       realMaterialsCost,
       quoteMaterialsCost,
       laborCost,
+      formulaUnitPrice,
+      fixedUnitPrice,
+      hasFixedPrice,
       suggestedUnitPrice,
+      salesFeePct,
+      salesFeeAmount,
+      realContribution,
+      realMarginPct,
+      realHourlyGain,
+      realNetProfit,
       durationMs,
+      hours,
       updatedCount
     };
   }
@@ -6441,6 +6659,7 @@
       modelId: model.id,
       quantity: cleanQty,
       timeMode: 'unit',
+      fixedUnitPrice: freshEv.hasFixedPrice ? freshEv.fixedUnitPrice : 0,
       needleMm: model.needleMm || '',
       difficulty: model.difficulty || 'Intermediário',
       yarnType: model.yarnType || '',
@@ -6466,16 +6685,23 @@
     const initH = Math.floor(totalMin / 60);
     const initM = totalMin % 60;
     const linkedModel = pieceItem.modelId ? state.models.find((m) => m.id === pieceItem.modelId) : null;
+    const defaultFixed = Number(pieceItem.fixedUnitPrice) > 0
+      ? Number(pieceItem.fixedUnitPrice).toFixed(2)
+      : (linkedModel && Number(linkedModel.fixedUnitPrice) > 0 ? Number(linkedModel.fixedUnitPrice).toFixed(2) : '');
 
     openModal(`
       <h3 style="margin:0 0 6px;">⭐ Salvar Peça no Catálogo</h3>
       <p class="item-sub" style="margin:0 0 12px;">
-        Salva materiais (de 1 unidade), receita, foto e tempo médio de <strong>${escapeHtml(pieceItem.name)}</strong> para você puxar em qualquer pedido futuro.
+        Salva materiais (de 1 unidade), preço fixo opcional, receita, foto e tempo médio de <strong>${escapeHtml(pieceItem.name)}</strong> para puxar em qualquer pedido futuro.
       </p>
       <div class="form-grid">
         <div class="form-group full">
           <label for="modName">Nome no Catálogo *</label>
           <input id="modName" type="text" value="${escapeHtml(linkedModel ? linkedModel.name : pieceItem.name)}" placeholder="Ex: Chaveiro Estrela c/ Chocolate" autofocus />
+        </div>
+        <div class="form-group full">
+          <label for="modFixedPrice">Preço fixo de venda (R$ / un — opcional)</label>
+          <input id="modFixedPrice" type="number" step="0.5" min="0" value="${defaultFixed}" placeholder="Deixe vazio para usar cálculo automático" />
         </div>
         <div class="form-group">
           <label for="modHours">Tempo médio de 1 un (Horas)</label>
@@ -6497,7 +6723,7 @@
         </label>
       ` : ''}
       <div class="item-sub" style="background:var(--surface-soft); border-radius:10px; padding:9px 10px; margin-bottom:12px;">
-        📦 Inclui <strong>${(pieceItem.materials || []).length} ${(pieceItem.materials || []).length === 1 ? 'material' : 'materiais'}</strong> por unidade · Ao puxar no futuro, os itens do estoque sempre vêm com o preço atualizado!
+        📦 Inclui <strong>${(pieceItem.materials || []).length} ${(pieceItem.materials || []).length === 1 ? 'material' : 'materiais'}</strong> por unidade · Ao puxar no futuro, os custos do estoque sempre vêm atualizados!
       </div>
       <div style="display:flex; gap:8px;">
         <button id="btnCancelSaveMod" class="btn btn-secondary" style="flex:1;">Cancelar</button>
@@ -6512,6 +6738,7 @@
       const h = Math.max(0, Number(document.getElementById('modHours').value) || 0);
       const m = Math.max(0, Number(document.getElementById('modMinutes').value) || 0);
       const avgDurationMs = (h * 60 + m) * 60 * 1000;
+      const fixedVal = Math.max(0, Number(document.getElementById('modFixedPrice').value) || 0);
       const notes = document.getElementById('modNotes').value.trim();
       const updateExisting = Boolean(linkedModel && document.getElementById('chkUpdateExistingModel') && document.getElementById('chkUpdateExistingModel').checked);
 
@@ -6535,6 +6762,7 @@
         name,
         notes,
         avgDurationMs,
+        fixedUnitPrice: fixedVal > 0 ? Number(fixedVal.toFixed(2)) : 0,
         needleMm: pieceItem.needleMm || '',
         difficulty: pieceItem.difficulty || 'Intermediário',
         yarnType: pieceItem.yarnType || '',
@@ -6572,6 +6800,7 @@
           name: '',
           notes: '',
           avgDurationMs: 0,
+          fixedUnitPrice: 0,
           needleMm: '',
           difficulty: 'Intermediário',
           yarnType: '',
@@ -6595,6 +6824,7 @@
     const totalMin = Math.round((Number(working.avgDurationMs) || 0) / 60000);
     const initH = Math.floor(totalMin / 60);
     const initM = totalMin % 60;
+    const initFixed = Number(working.fixedUnitPrice) > 0 ? Number(working.fixedUnitPrice).toFixed(2) : '';
     const cats = getProductCategories();
 
     openModal(`
@@ -6603,6 +6833,10 @@
         <div class="form-group full">
           <label for="catEdName">Nome do Modelo *</label>
           <input id="catEdName" type="text" value="${escapeHtml(working.name)}" placeholder="Ex: Chaveiro Estrela c/ Chocolate" autofocus />
+        </div>
+        <div class="form-group full">
+          <label for="catEdFixedPrice">Preço fixo de venda (R$ / un — opcional)</label>
+          <input id="catEdFixedPrice" type="number" step="0.5" min="0" value="${initFixed}" placeholder="Deixe vazio para usar cálculo automático" />
         </div>
         <div class="form-group">
           <label for="catEdH">Tempo médio / 1 un (h)</label>
@@ -6629,6 +6863,8 @@
           <textarea id="catEdRecipe" style="min-height:68px;">${escapeHtml(working.recipeText || '')}</textarea>
         </div>
       </div>
+
+      <div id="catEdProfitInsight" style="background:var(--sage-soft); border:1px solid #C8DFD0; border-radius:12px; padding:10px 12px; margin-bottom:10px; font-size:0.82rem;"></div>
 
       <div style="border-top:1px solid var(--border); padding-top:10px; margin-top:4px;">
         <div class="card-title" style="margin-bottom:8px;">
@@ -6687,9 +6923,29 @@
     const refreshCatMats = () => {
       const h = Math.max(0, Number(document.getElementById('catEdH').value) || 0);
       const m = Math.max(0, Number(document.getElementById('catEdM').value) || 0);
+      const fx = Math.max(0, Number(document.getElementById('catEdFixedPrice').value) || 0);
       working.avgDurationMs = (h * 60 + m) * 60 * 1000;
+      working.fixedUnitPrice = fx > 0 ? Number(fx.toFixed(2)) : 0;
+
       const ev = evaluateModelPricing(working);
-      document.getElementById('catEdPricePreview').textContent = `Sugerido: ${formatBRL(ev.suggestedUnitPrice)}/un`;
+      document.getElementById('catEdPricePreview').textContent = ev.hasFixedPrice
+        ? `📌 Fixo: ${formatBRL(ev.fixedUnitPrice)}/un`
+        : `🧮 Fórmula: ${formatBRL(ev.formulaUnitPrice)}/un`;
+
+      const insightEl = document.getElementById('catEdProfitInsight');
+      const profitColor = ev.realContribution >= 0 ? 'var(--sage-dark)' : 'var(--danger)';
+      const hourlyLine = ev.realHourlyGain !== null
+        ? ` · Ganho/hora: <strong>${formatBRL(ev.realHourlyGain)}/h</strong>`
+        : '';
+      const warnLow = ev.hasFixedPrice && ev.realContribution < 0
+        ? '<div style="color:var(--danger);font-weight:700;margin-top:4px;">⚠️ Atenção: o preço fixo está abaixo do custo real de materiais!</div>'
+        : '';
+
+      insightEl.innerHTML = `
+        <div><strong>${ev.hasFixedPrice ? '📌 Preço Fixo' : '🧮 Cálculo Automático'}:</strong> ${formatBRL(ev.suggestedUnitPrice)}/un ${ev.hasFixedPrice ? `<span style="color:var(--text-muted);">(fórmula: ${formatBRL(ev.formulaUnitPrice)}/un)</span>` : ''}</div>
+        <div style="margin-top:3px;">Custo real mat.: <strong>${formatBRL(ev.realMaterialsCost)}</strong> · Lucro real: <strong style="color:${profitColor};">${formatBRL(ev.realContribution)}</strong> (${ev.realMarginPct.toFixed(0)}%)${hourlyLine}</div>
+        ${warnLow}
+      `;
 
       const el = document.getElementById('catEdMatsList');
       if (working.materials.length === 0) {
@@ -6724,6 +6980,7 @@
     refreshCatMats();
     document.getElementById('catEdH').oninput = refreshCatMats;
     document.getElementById('catEdM').oninput = refreshCatMats;
+    document.getElementById('catEdFixedPrice').oninput = refreshCatMats;
 
     document.getElementById('btnCatEdAddStock').onclick = () => {
       const stkId = document.getElementById('catEdAddStockSel').value;
@@ -6778,8 +7035,10 @@
       if (!name) return showToast('Informe o nome do modelo.');
       const h = Math.max(0, Number(document.getElementById('catEdH').value) || 0);
       const m = Math.max(0, Number(document.getElementById('catEdM').value) || 0);
+      const fx = Math.max(0, Number(document.getElementById('catEdFixedPrice').value) || 0);
       working.name = name;
       working.avgDurationMs = (h * 60 + m) * 60 * 1000;
+      working.fixedUnitPrice = fx > 0 ? Number(fx.toFixed(2)) : 0;
       working.needleMm = document.getElementById('catEdNeedle').value.trim();
       working.dimensions = document.getElementById('catEdDim').value.trim();
       working.notes = document.getElementById('catEdNotes').value.trim();
@@ -6801,7 +7060,7 @@
     openModal(`
       <h3 style="margin:0 0 6px;">Criar Pedido do Catálogo</h3>
       <p class="item-sub" style="margin:0 0 12px;">
-        Modelo: <strong>${escapeHtml(model.name)}</strong> · Base atualizada: <strong>${formatBRL(ev.suggestedUnitPrice)}/un</strong> (${formatShortDuration(ev.durationMs)}/un · ${ev.resolvedMaterials.length} mat.)
+        Modelo: <strong>${escapeHtml(model.name)}</strong> · ${ev.hasFixedPrice ? '📌 Preço fixo' : '🧮 Fórmula'}: <strong>${formatBRL(ev.suggestedUnitPrice)}/un</strong> (${formatShortDuration(ev.durationMs)}/un · ${ev.resolvedMaterials.length} mat.)
       </p>
       <div class="form-grid">
         <div class="form-group full">
@@ -6845,10 +7104,11 @@
     const updatePreview = () => {
       const q = Math.max(1, Math.floor(Number(document.getElementById('useModQty').value) || 1));
       const tot = ev.suggestedUnitPrice * q;
+      const totProfit = ev.realContribution * q;
       document.getElementById('useModPreview').innerHTML =
-        `💰 <strong>Total estimado (${q} un): ${formatBRL(tot)}</strong>` +
+        `💰 <strong>Total (${q} un): ${formatBRL(tot)}</strong>` +
         (q > 1 ? ` (${formatBRL(ev.suggestedUnitPrice)}/un × ${q})` : '') +
-        `<br />⏱ Tempo total estimado: <strong>${formatShortDuration(ev.durationMs * q)}</strong>`;
+        `<br />📈 Lucro real estimado: <strong>${formatBRL(totProfit)}</strong> (${ev.realMarginPct.toFixed(0)}%) · ⏱ <strong>${formatShortDuration(ev.durationMs * q)}</strong>`;
     };
     updatePreview();
     document.getElementById('useModQty').oninput = updatePreview;
@@ -6895,7 +7155,7 @@
       closeModal();
       state.currentDetailTab = 'pricing';
       switchView('detail', newOrder.id, itemObj.id);
-      showToast(`Pedido criado (${qty}×) com preços atualizados!`);
+      showToast(`Pedido criado (${qty}×)!`);
 
       if (status !== 'Em orçamento' && getPendingStockMaterials(newOrder).length > 0) {
         openDeductPromptModal(newOrder, status);
@@ -6910,7 +7170,6 @@
     const otherOrders = state.projects
       .filter((o) => o.id !== order.id)
       .sort((a, b) => {
-        // Prioriza Pronta entrega e outros pedidos da mesma cliente
         const aScore = (a.status === 'Pronta entrega' ? 2 : 0) + (order.clientId && a.clientId === order.clientId ? 3 : 0);
         const bScore = (b.status === 'Pronta entrega' ? 2 : 0) + (order.clientId && b.clientId === order.clientId ? 3 : 0);
         if (aScore !== bScore) return bScore - aScore;
@@ -6938,7 +7197,8 @@
               <select id="addItModSel">
                 ${[...state.models].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR')).map((m) => {
                   const ev = evaluateModelPricing(m);
-                  return `<option value="${escapeHtml(m.id)}">${escapeHtml(m.name)} — ${formatBRL(ev.suggestedUnitPrice)}/un</option>`;
+                  const tag = ev.hasFixedPrice ? '📌 ' : '';
+                  return `<option value="${escapeHtml(m.id)}">${tag}${escapeHtml(m.name)} — ${formatBRL(ev.suggestedUnitPrice)}/un</option>`;
                 }).join('')}
               </select>
             </div>
@@ -6967,7 +7227,11 @@
             <input id="addItNewQty" type="number" min="1" step="1" value="1" />
           </div>
           <div class="form-group">
-            <label for="addItNewNeedle">Agulha (mm)</label>
+            <label for="addItNewFixedPrice">Preço fixo/un (R$ — opc.)</label>
+            <input id="addItNewFixedPrice" type="number" step="0.5" min="0" placeholder="Vazio = automático" />
+          </div>
+          <div class="form-group full">
+            <label for="addItNewNeedle">Agulha (mm — opcional)</label>
             <input id="addItNewNeedle" type="text" placeholder="Ex: 4.0 mm" />
           </div>
         </div>
@@ -7042,8 +7306,14 @@
       const name = document.getElementById('addItNewName').value.trim();
       if (!name) return showToast('Informe o nome da peça.');
       const qty = Math.max(1, Math.floor(Number(document.getElementById('addItNewQty').value) || 1));
+      const fixedVal = Math.max(0, Number(document.getElementById('addItNewFixedPrice').value) || 0);
       const needle = document.getElementById('addItNewNeedle').value.trim();
-      const newItem = createEmptyOrderItem({ name, quantity: qty, needleMm: needle });
+      const newItem = createEmptyOrderItem({
+        name,
+        quantity: qty,
+        fixedUnitPrice: fixedVal > 0 ? Number(fixedVal.toFixed(2)) : 0,
+        needleMm: needle
+      });
       order.items.push(newItem);
       await saveProject(order);
       state.currentItemId = newItem.id;
@@ -7606,6 +7876,16 @@
         if (it) {
           state.currentItemId = it.id;
           await updateItemQuantity(order, it, getItemQuantity(it) + 1);
+        }
+        return;
+      }
+
+      const editPriceBtn = e.target.closest('[data-edit-item-price]');
+      if (editPriceBtn) {
+        const it = getOrderItems(order).find((x) => x.id === editPriceBtn.dataset.editItemPrice);
+        if (it) {
+          state.currentItemId = it.id;
+          openEditItemPriceModal(order, it);
         }
         return;
       }

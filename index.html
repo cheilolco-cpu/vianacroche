@@ -939,6 +939,33 @@
       padding: 10px 12px;
       margin-bottom: 12px;
     }
+    .order-item-price-card {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      margin-bottom: 8px;
+    }
+    .order-item-price-card.active-focus {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+    }
+    .order-item-price-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .order-item-price-bottom {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border);
+    }
     .qty-stepper {
       display: flex;
       align-items: center;
@@ -1204,6 +1231,7 @@
           <div class="price-hero-label" id="priceHeroLabel">Preço de Venda Sugerido</div>
           <div class="price-hero-value" id="priceSuggested">R$ 0,00</div>
           <div class="price-breakdown" id="priceBreakdown"></div>
+          <div class="promo-highlight hidden" id="priceRealProfitHighlight"></div>
           <div class="promo-highlight hidden" id="priceDiscountHighlight"></div>
           <div class="promo-highlight hidden" id="pricePromoHighlight"></div>
         </div>
@@ -1248,11 +1276,11 @@
               <input id="inpSalesFee" type="number" step="0.1" min="0" max="90" placeholder="0%" />
             </div>
             <div class="form-group full">
-              <label for="inpDiscountPercent">Desconto sobre sugerido (%)</label>
+              <label for="inpDiscountPercent">Desconto no pedido inteiro (%)</label>
               <input id="inpDiscountPercent" type="number" step="0.5" min="0" max="100" placeholder="0%" />
             </div>
             <div class="form-group full">
-              <label for="inpSalePriceOverride">Valor final fechado (R$ — atualiza o desconto automaticamente)</label>
+              <label for="inpSalePriceOverride">Valor final fechado do pedido (R$ — atualiza o desconto)</label>
               <div style="display:flex; gap:8px;">
                 <input id="inpSalePriceOverride" type="number" step="0.5" min="0" placeholder="Deixe vazio para usar o sugerido" style="flex:1;" />
                 <button id="btnResetPriceOverride" type="button" class="btn btn-secondary btn-sm hidden" title="Voltar ao preço sugerido">Limpar</button>
@@ -1675,6 +1703,6 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./app.js?v=3.8"></script>
+  <script src="./app.js?v=3.9"></script>
 </body>
 </html>
