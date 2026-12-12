@@ -3315,8 +3315,7 @@
     if (totalEst > 0) {
       lines.push(`💰 *Total estimado:* ${formatBRL(totalEst)}`);
     }
-    return lines.join('
-').trim();
+    return lines.join('\n').trim();
   }
 
   function openManualShoppingItemModal() {
@@ -3747,11 +3746,7 @@
     const tpls = getTemplatesByType('cobranca');
     const body = tpls.length > 0
       ? tpls[0].body
-      : 'Olá, {cliente}! Segue o resumo do seu pedido *{peca}*:
-• Valor total: {valor}
-• Já pago: {sinal}
-• Restante: {saldo}
-• Pix: {pix}';
+      : 'Olá, {cliente}! Segue o resumo do seu pedido *{peca}*:\n• Valor total: {valor}\n• Já pago: {sinal}\n• Restante: {saldo}\n• Pix: {pix}';
     const msg = renderMessageFromTemplate(body, order, false);
     const linked = getClientById(order.clientId);
     const phone = order.clientPhone || (linked && linked.phone) || '';
