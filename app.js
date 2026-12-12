@@ -180,8 +180,24 @@
     }
   ];
 
+  const DEFAULT_SALES_CHANNELS = [
+    { id: 'pix', name: 'Pix / Dinheiro', feePct: 0, discountPct: 0 },
+    { id: 'debito', name: 'Cartão Débito', feePct: 1.99, discountPct: 0 },
+    { id: 'cred1x', name: 'Crédito à vista (1×)', feePct: 4.99, discountPct: 0 },
+    { id: 'cred3x', name: 'Crédito parcelado (3×)', feePct: 7.99, discountPct: 0 },
+    { id: 'marketplace', name: 'Shopee / Elo7', feePct: 20, discountPct: 0 },
+    { id: 'atacado', name: 'Atacado (desconto)', feePct: 0, discountPct: 20 }
+  ];
+
+  const RECEIVABLES_FILTERS = [
+    { key: 'all', label: 'Todos em aberto' },
+    { key: 'delivered', label: 'Já entregues' },
+    { key: 'overdue', label: 'Prazo vencido' }
+  ];
+
   const DEFAULT_SETTINGS = {
     key: 'app_defaults',
+    atelieName: 'Ateliê Crochê',
     hourlyRate: 25,
     overheadPercent: 10,
     profitMargin: 30,
@@ -191,6 +207,11 @@
     backupReminderDays: 7,
     lastBackupAt: null,
     changesSinceBackup: 0,
+    monthlyRevenueGoal: 2000,
+    fixedCosts: [],
+    postedFixedMonths: {},
+    manualShoppingList: [],
+    salesChannels: DEFAULT_SALES_CHANNELS,
     productCategories: DEFAULT_CATEGORIES,
     messageTemplates: DEFAULT_TEMPLATES
   };
@@ -288,6 +309,10 @@
     finStartDate: `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-01`,
     finEndDate: todayISO(),
     finTxFilter: 'all',
+    financeMode: 'summary',   // 'summary' | 'receivables' | 'goals'
+    receivablesFilter: 'all',
+    wakeLockEnabled: false,
+    wakeLockSentinel: null,
     bannerDismissed: false
   };
 
@@ -733,6 +758,7 @@
       sessions: [],
       activeSessionStart: null,
       images: [],
+      checklist: [],
       ...overrides
     };
   }
@@ -749,6 +775,7 @@
         if (!Array.isArray(it.materials)) it.materials = [];
         if (!Array.isArray(it.sessions)) it.sessions = [];
         if (!Array.isArray(it.images)) it.images = [];
+        if (!Array.isArray(it.checklist)) it.checklist = [];
       });
       return raw;
     }
@@ -1313,7 +1340,7 @@
       btnBack.classList.add('hidden');
       if (topStatusBadge) topStatusBadge.classList.add('hidden');
       if (view === 'projects') {
-        topTitle.textContent = state.ordersMode === 'catalog' ? 'Catálogo' : 'Pedidos';
+        topTitle.textContent = state.ordersMode === 'catalog' ? 'Catálogo' : (state.ordersMode === 'agenda' ? 'Agenda de Entregas' : 'Pedidos');
         btnTopAction.textContent = state.ordersMode === 'catalog' ? '+ Modelo' : '+ Pedido';
         btnTopAction.classList.remove('hidden');
         renderProjectsView();
@@ -1323,13 +1350,13 @@
         btnTopAction.classList.remove('hidden');
         renderClientsView();
       } else if (view === 'stock') {
-        topTitle.textContent = state.stockMode === 'history' ? 'Histórico de Baixas' : 'Estoque';
-        btnTopAction.textContent = '+ Produto';
+        topTitle.textContent = state.stockMode === 'history' ? 'Histórico de Baixas' : (state.stockMode === 'shopping' ? 'Lista de Compras' : 'Estoque');
+        btnTopAction.textContent = state.stockMode === 'shopping' ? '+ Manual' : '+ Produto';
         btnTopAction.classList.toggle('hidden', state.stockMode === 'history');
         renderStockView();
       } else if (view === 'finance') {
-        topTitle.textContent = 'Financeiro';
-        btnTopAction.textContent = '+ Lançar';
+        topTitle.textContent = state.financeMode === 'receivables' ? 'Contas a Receber' : (state.financeMode === 'goals' ? 'Metas & Fixos' : 'Financeiro');
+        btnTopAction.textContent = state.financeMode === 'goals' ? '+ Custo Fixo' : '+ Lançar';
         btnTopAction.classList.remove('hidden');
         renderFinanceView();
       } else if (view === 'settings') {
@@ -1365,28 +1392,121 @@
   }
 
   // =========================================================================
-  // 10. RENDERIZAÇÃO: PEDIDOS & CATÁLOGO (SUB-ABAS INTEGRADAS)
+  // 10. RENDERIZAÇÃO: PEDIDOS, AGENDA DE ENTREGAS & CATÁLOGO
   // =========================================================================
+  function getDeadlineStats() {
+    const today = todayISO();
+    const d7 = new Date();
+    d7.setDate(d7.getDate() + 7);
+    const in7 = `${d7.getFullYear()}-${String(d7.getMonth() + 1).padStart(2, '0')}-${String(d7.getDate()).padStart(2, '0')}`;
+
+    const active = state.projects.filter((p) => p.status !== 'Entregue');
+    const overdue = [];
+    const dueToday = [];
+    const next7 = [];
+    const later = [];
+    const noDue = [];
+
+    active.forEach((p) => {
+      const dd = (p.dueDate || '').slice(0, 10);
+      if (!dd) noDue.push(p);
+      else if (dd < today) overdue.push(p);
+      else if (dd === today) dueToday.push(p);
+      else if (dd <= in7) next7.push(p);
+      else later.push(p);
+    });
+
+    const sortByDue = (a, b) => String(a.dueDate || '').localeCompare(String(b.dueDate || ''));
+    overdue.sort(sortByDue);
+    dueToday.sort(sortByDue);
+    next7.sort(sortByDue);
+    later.sort(sortByDue);
+    noDue.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+    return {
+      today,
+      overdue,
+      dueToday,
+      next7,
+      later,
+      noDue,
+      urgentCount: overdue.length + dueToday.length + next7.length,
+      totalActiveWithDate: overdue.length + dueToday.length + next7.length + later.length
+    };
+  }
+
+  function daysBetweenISO(isoA, isoB) {
+    if (!isoA || !isoB) return 0;
+    const a = new Date(isoA + 'T12:00:00');
+    const b = new Date(isoB + 'T12:00:00');
+    return Math.round((b - a) / (24 * 60 * 60 * 1000));
+  }
+
+  async function quickMarkOrderDelivered(order) {
+    if (!order || order.status === 'Entregue') return;
+    const calc = calculatePricing(order);
+    // Muda apenas o status para Entregue — NÃO altera pago, a pagar nem cria lançamento financeiro
+    await handleProjectStatusChange(order, 'Entregue', { silentIfNoStockChange: true });
+    if (state.currentView === 'projects') {
+      renderProjectsView();
+    }
+    if (calc.balanceDue > 0.04) {
+      showToast(`Entregue! Pagamento pendente preservado (falta ${formatBRL(calc.balanceDue)}).`);
+    } else {
+      showToast(`"${order.name}" marcado como Entregue!`);
+    }
+  }
+
   function renderProjectsView() {
     document.querySelectorAll('#ordersModeTabs .subtab').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.ordermode === state.ordersMode);
     });
     document.getElementById('subviewOrders').classList.toggle('hidden', state.ordersMode !== 'orders');
+    document.getElementById('subviewAgenda').classList.toggle('hidden', state.ordersMode !== 'agenda');
     document.getElementById('subviewCatalog').classList.toggle('hidden', state.ordersMode !== 'catalog');
+
+    const dl = getDeadlineStats();
+    const agBadge = document.getElementById('agendaCountBadge');
+    if (agBadge) agBadge.textContent = dl.urgentCount > 0 ? dl.urgentCount : dl.totalActiveWithDate;
 
     const catBadge = document.getElementById('catalogCountBadge');
     if (catBadge) catBadge.textContent = state.models.length;
 
     if (state.currentView === 'projects') {
-      document.getElementById('topTitle').textContent = state.ordersMode === 'catalog' ? 'Catálogo' : 'Pedidos';
+      document.getElementById('topTitle').textContent = state.ordersMode === 'catalog'
+        ? 'Catálogo'
+        : (state.ordersMode === 'agenda' ? 'Agenda de Entregas' : 'Pedidos');
       const btnTop = document.getElementById('btnTopAction');
       btnTop.textContent = state.ordersMode === 'catalog' ? '+ Modelo' : '+ Pedido';
       btnTop.classList.remove('hidden');
     }
 
+    if (state.ordersMode === 'agenda') {
+      renderAgendaView(dl);
+      return;
+    }
     if (state.ordersMode === 'catalog') {
       renderCatalogView();
       return;
+    }
+
+    // Banner de alertas de prazo no topo de Pedidos
+    const dlBanner = document.getElementById('deadlineAlertBanner');
+    if (dlBanner) {
+      if (dl.urgentCount > 0) {
+        const parts = [];
+        if (dl.overdue.length > 0) parts.push(`<strong style="color:var(--danger);">🔴 ${dl.overdue.length} atrasado${dl.overdue.length > 1 ? 's' : ''}</strong>`);
+        if (dl.dueToday.length > 0) parts.push(`<strong style="color:var(--amber);">🟠 ${dl.dueToday.length} para hoje</strong>`);
+        if (dl.next7.length > 0) parts.push(`<strong>📅 ${dl.next7.length} nos próx. 7 dias</strong>`);
+        dlBanner.className = `deadline-banner ${dl.overdue.length > 0 ? 'has-overdue' : ''}`;
+        dlBanner.innerHTML = `
+          <div>⏰ ${parts.join(' · ')}</div>
+          <button type="button" class="btn btn-secondary btn-xs" data-go-agenda="1">Ver Agenda ›</button>
+        `;
+      } else {
+        dlBanner.classList.add('hidden');
+        dlBanner.innerHTML = '';
+      }
     }
 
     const totalOrders = state.projects.length;
@@ -1452,6 +1572,7 @@
       return;
     }
 
+    const today = dl.today;
     listEl.innerHTML = filtered.map((p) => {
       const calc = calculatePricing(p);
       const items = getOrderItems(p);
@@ -1461,6 +1582,8 @@
       const cover = getOrderCoverImage(p);
       const isRunning = items.some((it) => Boolean(it.activeSessionStart));
       const dueStr = p.dueDate ? ` · Entrega ${formatDateBR(p.dueDate)}` : '';
+      const isOverdue = p.status !== 'Entregue' && p.dueDate && p.dueDate.slice(0, 10) < today;
+      const isDueToday = p.status !== 'Entregue' && p.dueDate && p.dueDate.slice(0, 10) === today;
 
       let itemsSummaryLine = '';
       if (items.length > 1) {
@@ -1476,30 +1599,140 @@
         ? `<span class="status-pill blue">${items.length} itens (${calc.totalUnits} peças)</span>`
         : (calc.totalUnits > 1 ? `<span class="status-pill blue">×${calc.totalUnits} un</span>` : '');
 
+      let payStatusHtml = '';
+      if (calc.balanceDue > 0.04) {
+        if (p.status === 'Entregue') {
+          payStatusHtml = `<span class="status-pill out">⚠️ Falta receber ${formatBRL(calc.balanceDue)}</span>`;
+        } else if (calc.depositPaid > 0.04) {
+          payStatusHtml = `<span>Pago <strong style="color:var(--sage);">${formatBRL(calc.depositPaid)}</strong> · Falta <strong style="color:var(--primary-dark);">${formatBRL(calc.balanceDue)}</strong></span>`;
+        } else if (p.status === 'Em orçamento') {
+          payStatusHtml = `<span class="item-sub">Aguardando aprovação</span>`;
+        } else {
+          payStatusHtml = `<span>A receber: <strong style="color:var(--primary-dark);">${formatBRL(calc.balanceDue)}</strong></span>`;
+        }
+      } else if (calc.finalPrice > 0.01) {
+        payStatusHtml = `<span class="status-pill ok">✓ Quitado (${formatBRL(calc.depositPaid)})</span>`;
+      } else {
+        payStatusHtml = `<span class="item-sub">Sem valor definido</span>`;
+      }
+
+      const quickActionBtn = p.status !== 'Entregue'
+        ? `<button type="button" class="btn btn-sage btn-xs" data-quick-deliver="${escapeHtml(p.id)}" title="Marcar como Entregue sem alterar pago/a pagar">✓ Entregue</button>`
+        : (calc.balanceDue > 0.04
+            ? `<button type="button" class="btn btn-primary btn-xs" data-quick-pay-order="${escapeHtml(p.id)}" title="Registrar pagamento pendente">💰 Receber</button>`
+            : '');
+
       return `
-        <article class="project-card" data-open-project="${escapeHtml(p.id)}">
-          <div class="project-thumb">
-            ${cover ? `<img src="${cover}" alt="${escapeHtml(p.name)}" />` : '🧶'}
-          </div>
-          <div class="project-meta">
-            <h3 class="project-name">${escapeHtml(p.name)}</h3>
-            <div style="display:flex; gap:5px; flex-wrap:wrap;">
-              <span class="status-pill ${slugStatus(p.status)}">${escapeHtml(p.status)}</span>
-              ${countPill}
-              ${isRunning ? '<span class="status-pill" style="background:var(--sage);color:#fff;">● Cronometrando</span>' : ''}
-              ${calc.promoSavings > 0.04 ? `<span class="status-pill promo">🏷️ +${formatBRL(calc.promoSavings)} promo</span>` : ''}
-              ${hikes.hikes.length > 0 ? '<span class="status-pill up">▲ Material subiu</span>' : ''}
+        <div class="project-card-wrap">
+          <article class="project-card" data-open-project="${escapeHtml(p.id)}">
+            <div class="project-thumb">
+              ${cover ? `<img src="${cover}" alt="${escapeHtml(p.name)}" />` : '🧶'}
             </div>
-            ${itemsSummaryLine}
-            <div class="project-stats">
-              <span>⏱ <strong>${formatShortDuration(calc.totalMs)}</strong></span>
-              <span>💰 <strong>${formatBRL(calc.finalPrice)}</strong></span>
-              ${displayClient ? `<span>👤 ${escapeHtml(displayClient)}${escapeHtml(dueStr)}</span>` : (dueStr ? `<span>📅 ${escapeHtml(dueStr.replace(' · ', ''))}</span>` : '')}
+            <div class="project-meta">
+              <h3 class="project-name">${escapeHtml(p.name)}</h3>
+              <div style="display:flex; gap:5px; flex-wrap:wrap;">
+                <span class="status-pill ${slugStatus(p.status)}">${escapeHtml(p.status)}</span>
+                ${countPill}
+                ${isOverdue ? '<span class="status-pill out">🔴 Atrasado</span>' : ''}
+                ${isDueToday ? '<span class="status-pill low">🟠 Hoje</span>' : ''}
+                ${isRunning ? '<span class="status-pill" style="background:var(--sage);color:#fff;">● Cronometrando</span>' : ''}
+                ${calc.promoSavings > 0.04 ? `<span class="status-pill promo">🏷️ +${formatBRL(calc.promoSavings)} promo</span>` : ''}
+                ${hikes.hikes.length > 0 ? '<span class="status-pill up">▲ Material subiu</span>' : ''}
+              </div>
+              ${itemsSummaryLine}
+              <div class="project-stats">
+                <span>⏱ <strong>${formatShortDuration(calc.totalMs)}</strong></span>
+                <span>💰 <strong>${formatBRL(calc.finalPrice)}</strong></span>
+                ${displayClient ? `<span>👤 ${escapeHtml(displayClient)}${escapeHtml(dueStr)}</span>` : (dueStr ? `<span>📅 ${escapeHtml(dueStr.replace(' · ', ''))}</span>` : '')}
+              </div>
             </div>
+          </article>
+          <div class="project-card-footer">
+            <div>${payStatusHtml}</div>
+            <div>${quickActionBtn}</div>
           </div>
-        </article>
+        </div>
       `;
     }).join('');
+  }
+
+  function renderAgendaView(dl = getDeadlineStats()) {
+    document.getElementById('agendaKpis').innerHTML = `
+      <div class="kpi-card">
+        <div class="kpi-val ${dl.overdue.length > 0 ? 'danger' : 'sage'}">${dl.overdue.length}</div>
+        <div class="kpi-lbl">Atrasados</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val" style="color:var(--amber);">${dl.dueToday.length + dl.next7.length}</div>
+        <div class="kpi-lbl">Hoje / 7 dias</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val blue">${dl.later.length + dl.noDue.length}</div>
+        <div class="kpi-lbl">Demais abertos</div>
+      </div>
+    `;
+
+    const groups = [
+      { title: '🔴 Atrasados', list: dl.overdue, badgeCls: 'out' },
+      { title: '🟠 Entrega Hoje', list: dl.dueToday, badgeCls: 'low' },
+      { title: '📅 Próximos 7 dias', list: dl.next7, badgeCls: 'blue' },
+      { title: '🗓️ Futuras entregas', list: dl.later, badgeCls: '' },
+      { title: '📌 Em aberto sem data definida', list: dl.noDue, badgeCls: '' }
+    ].filter((g) => g.list.length > 0);
+
+    const el = document.getElementById('agendaList');
+    if (groups.length === 0) {
+      el.innerHTML = `
+        <div class="empty-state card">
+          <div style="font-size:2.3rem;">🎉</div>
+          <h3>Nenhuma entrega pendente!</h3>
+          <p>Todos os pedidos cadastrados já foram marcados como entregues ou ainda não há encomendas abertas.</p>
+        </div>
+      `;
+      return;
+    }
+
+    el.innerHTML = groups.map((g) => `
+      <div class="card">
+        <div class="card-title">
+          <span>${g.title}</span>
+          <span class="item-sub">${g.list.length} ${g.list.length === 1 ? 'pedido' : 'pedidos'}</span>
+        </div>
+        ${g.list.map((p) => {
+          const calc = calculatePricing(p);
+          const linked = getClientById(p.clientId);
+          const cli = linked ? linked.name : p.clientName;
+          const diffDays = p.dueDate ? daysBetweenISO(dl.today, p.dueDate.slice(0, 10)) : null;
+          let dateTag = 'Sem data';
+          if (diffDays !== null) {
+            if (diffDays < 0) dateTag = `${formatDateBR(p.dueDate)} (${Math.abs(diffDays)}d atraso)`;
+            else if (diffDays === 0) dateTag = `${formatDateBR(p.dueDate)} (Hoje)`;
+            else if (diffDays === 1) dateTag = `${formatDateBR(p.dueDate)} (Amanhã)`;
+            else dateTag = `${formatDateBR(p.dueDate)} (em ${diffDays}d)`;
+          }
+          return `
+            <div class="item-row" style="align-items:flex-start;">
+              <div class="item-info" style="cursor:pointer;" data-open-project="${escapeHtml(p.id)}">
+                <div class="item-title">
+                  ${escapeHtml(p.name)}
+                  <span class="status-pill ${slugStatus(p.status)}">${escapeHtml(p.status)}</span>
+                </div>
+                <div class="item-sub">
+                  📅 <strong>${escapeHtml(dateTag)}</strong>${cli ? ` · 👤 ${escapeHtml(cli)}` : ''}
+                </div>
+                <div class="item-sub">
+                  Valor: <strong>${formatBRL(calc.finalPrice)}</strong>${calc.balanceDue > 0.04 ? ` · Falta <strong style="color:var(--primary-dark);">${formatBRL(calc.balanceDue)}</strong>` : ' · ✓ Quitado'}
+                </div>
+              </div>
+              <div class="item-right" style="flex-direction:column; align-items:flex-end; gap:5px;">
+                <button type="button" class="btn btn-sage btn-xs" data-quick-deliver="${escapeHtml(p.id)}">✓ Entregue</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-open-project="${escapeHtml(p.id)}">Abrir ›</button>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `).join('');
   }
 
   function renderCatalogView() {
@@ -1560,7 +1793,8 @@
           </div>
           <div class="stock-actions">
             <button class="btn btn-sage btn-xs" data-cat-use="${escapeHtml(mod.id)}">+ Criar Pedido</button>
-            <button class="btn btn-secondary btn-xs" data-cat-edit="${escapeHtml(mod.id)}">✏️ Editar Modelo</button>
+            <button class="btn btn-secondary btn-xs" data-cat-sim="${escapeHtml(mod.id)}">🧮 Canais</button>
+            <button class="btn btn-secondary btn-xs" data-cat-edit="${escapeHtml(mod.id)}">✏️ Editar</button>
             <button class="btn btn-danger btn-xs" data-cat-del="${escapeHtml(mod.id)}">✕</button>
           </div>
         </div>
@@ -1802,7 +2036,9 @@
     document.getElementById('recipeUrl').value = item.recipeUrl || '';
     document.getElementById('recipeText').value = item.recipeText || '';
     document.getElementById('careInstructions').value = item.careInstructions || order.careInstructions || '';
+    renderChecklist(item);
     renderGallery(item);
+    updateWakeLockButton();
   }
 
   function updateTimerDisplay() {
@@ -2993,23 +3229,243 @@
   // =========================================================================
   // 13. RENDERIZAÇÃO: ESTOQUE (PRODUTOS + HISTÓRICO DE BAIXAS)
   // =========================================================================
+  function getAutoShoppingItems() {
+    // Soma demanda pendente em pedidos ativos (não-orçamento e não-entregues)
+    const pendingByStock = {};
+    for (const order of state.projects) {
+      if (order.status === 'Em orçamento' || order.status === 'Entregue') continue;
+      for (const piece of getOrderItems(order)) {
+        for (const mat of (piece.materials || [])) {
+          if (!mat.stockItemId) continue;
+          const sh = getMaterialShortfallQty(mat, piece);
+          if (sh > 0.0001) {
+            if (!pendingByStock[mat.stockItemId]) {
+              pendingByStock[mat.stockItemId] = { qty: 0, orders: [] };
+            }
+            pendingByStock[mat.stockItemId].qty += sh;
+            if (!pendingByStock[mat.stockItemId].orders.includes(order.name)) {
+              pendingByStock[mat.stockItemId].orders.push(order.name);
+            }
+          }
+        }
+      }
+    }
+
+    const items = [];
+    for (const stk of state.inventory) {
+      const s = getStockStats(stk);
+      const pend = pendingByStock[stk.id] || { qty: 0, orders: [] };
+      const orderDeficit = Math.max(0, Number((pend.qty - s.totalRemaining).toFixed(4)));
+      const needsRestock = s.status === 'out' || s.status === 'low' || orderDeficit > 0.0001;
+      if (!needsRestock) continue;
+
+      const lastPack = s.latestLot ? (Number(s.latestLot.initialQty) || 0) : 0;
+      const minTarget = (Number(stk.minStock) || 0) > 0 ? Math.max(0, (Number(stk.minStock) * 2) - s.totalRemaining) : 0;
+      const suggestedQty = Math.max(orderDeficit, minTarget, lastPack > 0 ? lastPack : (stk.unitType === 'g' ? 500 : 10));
+      const estCost = suggestedQty * (s.latestRegularUnitPrice || s.latestUnitPrice || 0);
+
+      const reasons = [];
+      if (orderDeficit > 0.0001) reasons.push(`Falta ${formatQty(orderDeficit, stk.unitType)} p/ pedidos`);
+      if (s.status === 'out') reasons.push('Em falta no estoque');
+      else if (s.status === 'low') reasons.push('Estoque baixo');
+
+      items.push({
+        stockItem: stk,
+        stats: s,
+        orderDeficit,
+        orders: pend.orders,
+        suggestedQty: Number(suggestedQty.toFixed(2)),
+        estCost: Number(estCost.toFixed(2)),
+        reasons,
+        priority: orderDeficit > 0.0001 ? 0 : (s.status === 'out' ? 1 : 2)
+      });
+    }
+
+    return items.sort((a, b) => a.priority - b.priority || (a.stockItem.name || '').localeCompare(b.stockItem.name || '', 'pt-BR'));
+  }
+
+  function buildShoppingListText() {
+    const autoItems = getAutoShoppingItems();
+    const manualItems = (state.settings.manualShoppingList || []).filter((x) => !x.checked);
+    const lines = [`🛒 *Lista de Compras — ${state.settings.atelieName || 'Ateliê Crochê'}* (${formatDateBR(todayISO())})`, ''];
+
+    if (autoItems.length > 0) {
+      lines.push('*📦 Reposição de Estoque:*');
+      autoItems.forEach((entry) => {
+        const it = entry.stockItem;
+        const color = it.colorLot ? ` (${it.colorLot})` : '';
+        const est = entry.estCost > 0 ? ` · est. ${formatBRL(entry.estCost)}` : '';
+        lines.push(`• [ ] *${it.name}${color}* — comprar ${formatQty(entry.suggestedQty, it.unitType)}${est}`);
+        if (it.supplierUrl) lines.push(`  🔗 ${normalizeUrl(it.supplierUrl)}`);
+      });
+      lines.push('');
+    }
+
+    if (manualItems.length > 0) {
+      lines.push('*📝 Itens Extras:*');
+      manualItems.forEach((m) => {
+        const qtyP = m.qtyText ? ` (${m.qtyText})` : '';
+        const est = Number(m.estCost) > 0 ? ` · est. ${formatBRL(m.estCost)}` : '';
+        lines.push(`• [ ] ${m.name}${qtyP}${est}`);
+      });
+      lines.push('');
+    }
+
+    const totalEst = autoItems.reduce((s, x) => s + x.estCost, 0) + manualItems.reduce((s, x) => s + (Number(x.estCost) || 0), 0);
+    if (totalEst > 0) {
+      lines.push(`💰 *Total estimado:* ${formatBRL(totalEst)}`);
+    }
+    return lines.join('
+').trim();
+  }
+
+  function openManualShoppingItemModal() {
+    openModal(`
+      <h3 style="margin:0 0 10px;">+ Item na Lista de Compras</h3>
+      <div class="form-grid">
+        <div class="form-group full">
+          <label for="shopManName">Nome do item *</label>
+          <input id="shopManName" type="text" placeholder="Ex: Saquinho celofane, Chocolate, Etiqueta..." autofocus />
+        </div>
+        <div class="form-group">
+          <label for="shopManQty">Quantidade (opcional)</label>
+          <input id="shopManQty" type="text" placeholder="Ex: 2 pct / 50 un" />
+        </div>
+        <div class="form-group">
+          <label for="shopManCost">Valor estimado (R$)</label>
+          <input id="shopManCost" type="number" step="0.5" min="0" placeholder="0.00" />
+        </div>
+      </div>
+      <div style="display:flex; gap:8px; margin-top:10px;">
+        <button id="btnCancelShopMan" class="btn btn-secondary" style="flex:1;">Cancelar</button>
+        <button id="btnSaveShopMan" class="btn btn-primary" style="flex:1;">Adicionar</button>
+      </div>
+    `);
+    document.getElementById('btnCancelShopMan').onclick = closeModal;
+    document.getElementById('btnSaveShopMan').onclick = async () => {
+      const name = document.getElementById('shopManName').value.trim();
+      if (!name) return showToast('Informe o nome do item.');
+      const qtyText = document.getElementById('shopManQty').value.trim();
+      const estCost = Math.max(0, Number(document.getElementById('shopManCost').value) || 0);
+      state.settings.manualShoppingList = state.settings.manualShoppingList || [];
+      state.settings.manualShoppingList.unshift({ id: uid(), name, qtyText, estCost, checked: false });
+      await dbPut('settings', state.settings);
+      await markDataChanged();
+      closeModal();
+      renderStockView();
+      showToast('Item adicionado à lista de compras!');
+    };
+  }
+
+  function renderStockShoppingView() {
+    const autoItems = getAutoShoppingItems();
+    const manualItems = state.settings.manualShoppingList || [];
+    const openManual = manualItems.filter((x) => !x.checked);
+    const totalEst = autoItems.reduce((s, x) => s + x.estCost, 0) + openManual.reduce((s, x) => s + (Number(x.estCost) || 0), 0);
+
+    document.getElementById('shoppingKpis').innerHTML = `
+      <div class="kpi-card">
+        <div class="kpi-val ${autoItems.length > 0 ? 'danger' : 'sage'}">${autoItems.length}</div>
+        <div class="kpi-lbl">Do estoque</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val blue">${openManual.length}</div>
+        <div class="kpi-lbl">Extras manuais</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">${formatBRL(totalEst)}</div>
+        <div class="kpi-lbl">Custo estimado</div>
+      </div>
+    `;
+
+    const listEl = document.getElementById('shoppingList');
+    if (autoItems.length === 0 && manualItems.length === 0) {
+      listEl.innerHTML = `
+        <div class="empty-state card">
+          <div style="font-size:2.3rem;">✅</div>
+          <h3>Estoque em dia!</h3>
+          <p>Nenhum produto está em falta, com estoque baixo ou faltando para pedidos em aberto. Você também pode adicionar itens avulsos tocando em <strong>+ Manual</strong>.</p>
+        </div>
+      `;
+      return;
+    }
+
+    let htmlOut = '';
+    if (autoItems.length > 0) {
+      htmlOut += `<div class="card"><div class="card-title"><span>📦 Reposição Automática</span><span class="item-sub">${autoItems.length} ${autoItems.length === 1 ? 'item' : 'itens'}</span></div>`;
+      htmlOut += autoItems.map((entry) => {
+        const it = entry.stockItem;
+        const badgeCls = entry.orderDeficit > 0.0001 || entry.stats.status === 'out' ? 'out' : 'low';
+        return `
+          <div class="item-row" style="align-items:flex-start;">
+            <div class="item-info">
+              <div class="item-title">
+                ${escapeHtml(it.name)}${it.colorLot ? ` <span class="item-sub">(${escapeHtml(it.colorLot)})</span>` : ''}
+                <span class="status-pill ${badgeCls}">${escapeHtml(entry.reasons[0])}</span>
+              </div>
+              <div class="item-sub">
+                Saldo atual: <strong>${formatQty(entry.stats.totalRemaining, it.unitType)}</strong> · Sugestão: <strong>comprar ${formatQty(entry.suggestedQty, it.unitType)}</strong>${entry.estCost > 0 ? ` (~${formatBRL(entry.estCost)})` : ''}
+              </div>
+              ${entry.orders.length > 0 ? `<div class="item-sub">📋 Pedidos: ${escapeHtml(entry.orders.slice(0, 3).join(', '))}${entry.orders.length > 3 ? ` +${entry.orders.length - 3}` : ''}</div>` : ''}
+              <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+                <button type="button" class="btn btn-sage btn-xs" data-shop-restock="${escapeHtml(it.id)}">+ Repor Estoque</button>
+                ${it.supplierUrl ? `<a class="btn btn-secondary btn-xs" href="${escapeHtml(normalizeUrl(it.supplierUrl))}" target="_blank" rel="noopener">🔗 Link Loja</a>` : ''}
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+      htmlOut += `</div>`;
+    }
+
+    if (manualItems.length > 0) {
+      htmlOut += `<div class="card"><div class="card-title"><span>📝 Itens Extras (Manuais)</span><span class="item-sub">${openManual.length} pendente(s)</span></div>`;
+      htmlOut += manualItems.map((m) => `
+        <div class="checklist-row">
+          <input type="checkbox" data-toggle-shopman="${escapeHtml(m.id)}" ${m.checked ? 'checked' : ''} />
+          <div class="checklist-text ${m.checked ? 'done' : ''}" data-toggle-shopman-txt="${escapeHtml(m.id)}">
+            <strong>${escapeHtml(m.name)}</strong>${m.qtyText ? ` · ${escapeHtml(m.qtyText)}` : ''}${Number(m.estCost) > 0 ? ` · ${formatBRL(m.estCost)}` : ''}
+          </div>
+          <button type="button" class="btn btn-danger btn-xs" data-del-shopman="${escapeHtml(m.id)}">✕</button>
+        </div>
+      `).join('');
+      htmlOut += `</div>`;
+    }
+
+    listEl.innerHTML = htmlOut;
+  }
+
   function renderStockView() {
     document.querySelectorAll('#stockModeTabs .subtab').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.stockmode === state.stockMode);
     });
     document.getElementById('subviewStockProducts').classList.toggle('hidden', state.stockMode !== 'products');
+    document.getElementById('subviewStockShopping').classList.toggle('hidden', state.stockMode !== 'shopping');
     document.getElementById('subviewStockHistory').classList.toggle('hidden', state.stockMode !== 'history');
 
     const movBadge = document.getElementById('stockMovCountBadge');
     if (movBadge) movBadge.textContent = state.stockMovements.length;
 
+    const shopBadge = document.getElementById('shoppingCountBadge');
+    if (shopBadge) {
+      const autoCnt = getAutoShoppingItems().length;
+      const manCnt = (state.settings.manualShoppingList || []).filter((x) => !x.checked).length;
+      shopBadge.textContent = autoCnt + manCnt;
+    }
+
     if (state.currentView === 'stock') {
-      document.getElementById('topTitle').textContent = state.stockMode === 'history' ? 'Histórico de Baixas' : 'Estoque';
+      document.getElementById('topTitle').textContent = state.stockMode === 'history'
+        ? 'Histórico de Baixas'
+        : (state.stockMode === 'shopping' ? 'Lista de Compras' : 'Estoque');
       const btnTop = document.getElementById('btnTopAction');
-      btnTop.textContent = '+ Produto';
+      btnTop.textContent = state.stockMode === 'shopping' ? '+ Manual' : '+ Produto';
       btnTop.classList.toggle('hidden', state.stockMode === 'history');
     }
 
+    if (state.stockMode === 'shopping') {
+      renderStockShoppingView();
+      return;
+    }
     if (state.stockMode === 'history') {
       renderStockHistoryView();
       return;
@@ -3271,7 +3727,333 @@
     return { start: '1900-01-01', end: '2999-12-31', label: 'Todo o histórico', chartYear: new Date().getFullYear() };
   }
 
+  function getOpenReceivablesOrders() {
+    return state.projects
+      .map((p) => ({ order: p, calc: calculatePricing(p) }))
+      .filter(({ order, calc }) => (order.status !== 'Em orçamento' || calc.depositPaid > 0.01) && calc.balanceDue > 0.04)
+      .sort((a, b) => {
+        const aDel = a.order.status === 'Entregue' ? 1 : 0;
+        const bDel = b.order.status === 'Entregue' ? 1 : 0;
+        if (aDel !== bDel) return bDel - aDel;
+        const da = a.order.dueDate || '9999-12-31';
+        const dbStr = b.order.dueDate || '9999-12-31';
+        if (da !== dbStr) return da.localeCompare(dbStr);
+        return b.calc.balanceDue - a.calc.balanceDue;
+      });
+  }
+
+  function sendQuickChargeWhats(order) {
+    if (!order) return;
+    const tpls = getTemplatesByType('cobranca');
+    const body = tpls.length > 0
+      ? tpls[0].body
+      : 'Olá, {cliente}! Segue o resumo do seu pedido *{peca}*:
+• Valor total: {valor}
+• Já pago: {sinal}
+• Restante: {saldo}
+• Pix: {pix}';
+    const msg = renderMessageFromTemplate(body, order, false);
+    const linked = getClientById(order.clientId);
+    const phone = order.clientPhone || (linked && linked.phone) || '';
+    window.open(buildWhatsUrl(phone, msg), '_blank');
+  }
+
+  function renderFinanceReceivablesView() {
+    const today = todayISO();
+    const all = getOpenReceivablesOrders();
+    const totalDue = all.reduce((s, x) => s + x.calc.balanceDue, 0);
+    const delUnpaid = all.filter((x) => x.order.status === 'Entregue');
+    const overdue = all.filter((x) => x.order.dueDate && x.order.dueDate.slice(0, 10) < today && x.order.status !== 'Entregue');
+
+    document.getElementById('receivablesKpis').innerHTML = `
+      <div class="kpi-card">
+        <div class="kpi-val ${totalDue > 0 ? 'danger' : 'sage'}">${formatBRL(totalDue)}</div>
+        <div class="kpi-lbl">Total a receber</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">${all.length}</div>
+        <div class="kpi-lbl">Pedidos abertos</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val" style="color:var(--amber);">${delUnpaid.length}</div>
+        <div class="kpi-lbl">Já entregues</div>
+      </div>
+    `;
+
+    document.getElementById('receivablesFilterChips').innerHTML = RECEIVABLES_FILTERS.map((f) => `
+      <button class="chip ${state.receivablesFilter === f.key ? 'active' : ''}" data-rec-filter="${f.key}">
+        ${escapeHtml(f.label)}
+      </button>
+    `).join('');
+
+    const filtered = all.filter(({ order }) => {
+      if (state.receivablesFilter === 'delivered') return order.status === 'Entregue';
+      if (state.receivablesFilter === 'overdue') return Boolean(order.dueDate && order.dueDate.slice(0, 10) < today);
+      return true;
+    });
+
+    const listEl = document.getElementById('receivablesList');
+    if (filtered.length === 0) {
+      listEl.innerHTML = `
+        <div class="empty-state card">
+          <div style="font-size:2.3rem;">🎉</div>
+          <h3>Nenhuma conta a receber neste filtro!</h3>
+          <p>Todos os pedidos confirmados já estão quitados.</p>
+        </div>
+      `;
+      return;
+    }
+
+    listEl.innerHTML = filtered.map(({ order, calc }) => {
+      const linked = getClientById(order.clientId);
+      const cliName = linked ? linked.name : (order.clientName || 'Sem cliente');
+      const isOverdue = order.dueDate && order.dueDate.slice(0, 10) < today && order.status !== 'Entregue';
+      return `
+        <div class="stock-card">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
+            <div style="min-width:0; flex:1;">
+              <div class="project-name">${escapeHtml(order.name)}</div>
+              <div class="item-sub">
+                👤 <strong>${escapeHtml(cliName)}</strong>${order.dueDate ? ` · 📅 ${formatDateBR(order.dueDate)}` : ''}
+              </div>
+              <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:5px;">
+                <span class="status-pill ${slugStatus(order.status)}">${escapeHtml(order.status)}</span>
+                ${order.status === 'Entregue' ? '<span class="status-pill out">Entregue sem quitar</span>' : ''}
+                ${isOverdue ? '<span class="status-pill out">🔴 Prazo vencido</span>' : ''}
+              </div>
+              <div class="item-sub" style="margin-top:6px;">
+                Total: <strong>${formatBRL(calc.finalPrice)}</strong> · Pago: <strong style="color:var(--sage);">${formatBRL(calc.depositPaid)}</strong>
+              </div>
+            </div>
+            <div style="text-align:right; flex-shrink:0;">
+              <div class="item-sub">Falta receber</div>
+              <strong style="color:var(--danger); font-size:1.05rem;">${formatBRL(calc.balanceDue)}</strong>
+            </div>
+          </div>
+          <div class="stock-actions">
+            <button type="button" class="btn btn-sage btn-xs" data-rec-pay="${escapeHtml(order.id)}">💰 Receber</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-rec-whats="${escapeHtml(order.id)}">💬 Cobrar Whats</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-rec-open="${escapeHtml(order.id)}">Abrir ›</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function openFixedCostModal(editCost = null) {
+    const isEdit = Boolean(editCost);
+    const cats = ['Fixos / MEI', 'Internet / Celular', 'Energia / Água', 'Embalagem Fixa', 'Marketing / Apps', 'Aluguel / Ateliê', 'Outros'];
+    openModal(`
+      <h3 style="margin:0 0 10px;">${isEdit ? 'Editar Custo Fixo Mensal' : '+ Novo Custo Fixo Mensal'}</h3>
+      <div class="form-grid">
+        <div class="form-group full">
+          <label for="fcName">Descrição *</label>
+          <input id="fcName" type="text" value="${escapeHtml(isEdit ? editCost.name : '')}" placeholder="Ex: DAS MEI, Internet, Energia, Etiquetas..." autofocus />
+        </div>
+        <div class="form-group">
+          <label for="fcAmount">Valor mensal (R$) *</label>
+          <input id="fcAmount" type="number" step="0.01" min="0.01" value="${isEdit ? Number(editCost.amount || 0).toFixed(2) : ''}" placeholder="75.90" />
+        </div>
+        <div class="form-group">
+          <label for="fcCat">Categoria</label>
+          <select id="fcCat">
+            ${cats.map((c) => `<option value="${escapeHtml(c)}" ${isEdit && editCost.category === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div style="display:flex; gap:8px; margin-top:10px;">
+        <button id="btnCancelFc" class="btn btn-secondary" style="flex:1;">Cancelar</button>
+        <button id="btnSaveFc" class="btn btn-primary" style="flex:1;">Salvar</button>
+      </div>
+    `);
+    document.getElementById('btnCancelFc').onclick = closeModal;
+    document.getElementById('btnSaveFc').onclick = async () => {
+      const name = document.getElementById('fcName').value.trim();
+      const amount = Number(document.getElementById('fcAmount').value);
+      const category = document.getElementById('fcCat').value;
+      if (!name || !amount || amount <= 0) return showToast('Informe descrição e valor.');
+      const list = [...(state.settings.fixedCosts || [])];
+      if (isEdit) {
+        const idx = list.findIndex((x) => x.id === editCost.id);
+        if (idx >= 0) list[idx] = { ...editCost, name, amount: Number(amount.toFixed(2)), category };
+      } else {
+        list.push({ id: uid(), name, amount: Number(amount.toFixed(2)), category });
+      }
+      state.settings.fixedCosts = list;
+      await dbPut('settings', state.settings);
+      await markDataChanged();
+      closeModal();
+      renderFinanceView();
+      showToast('Custo fixo salvo!');
+    };
+  }
+
+  async function postFixedCostsForCurrentMonth() {
+    const fixedList = state.settings.fixedCosts || [];
+    if (fixedList.length === 0) return showToast('Cadastre ao menos 1 custo fixo primeiro.');
+    const curM = currentMonthISO();
+    const postedMap = state.settings.postedFixedMonths || {};
+    if (postedMap[curM]) {
+      if (!confirm(`Os custos fixos de ${curM} já foram lançados anteriormente. Deseja lançar novamente?`)) return;
+    }
+
+    const totalVal = fixedList.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+    const dt = todayISO();
+    for (const fc of fixedList) {
+      await saveTransaction({
+        id: uid(),
+        type: 'despesa',
+        date: dt,
+        amount: Number(fc.amount) || 0,
+        description: `Custo fixo (${curM}): ${fc.name}`,
+        category: fc.category || 'Fixos / MEI',
+        paymentMethod: 'Pix',
+        createdAt: Date.now()
+      }, false);
+    }
+
+    state.settings.postedFixedMonths = { ...postedMap, [curM]: true };
+    await dbPut('settings', state.settings);
+    await markDataChanged();
+    renderFinanceView();
+    showToast(`${fixedList.length} custos fixos (${formatBRL(totalVal)}) lançados no Extrato!`);
+  }
+
+  function renderFinanceGoalsView() {
+    const curM = currentMonthISO();
+    const [cy, cm] = curM.split('-').map(Number);
+    const monthLabel = new Date(cy, cm - 1, 1).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+    document.getElementById('goalsMonthLabel').textContent = monthLabel;
+
+    const goal = Math.max(0, Number(state.settings.monthlyRevenueGoal) || 0);
+    const goalInp = document.getElementById('inpMonthlyGoal');
+    if (goalInp && document.activeElement !== goalInp) goalInp.value = goal > 0 ? goal : '';
+
+    // Receita realizada do mês atual
+    const monthTxs = state.transactions.filter((t) => String(t.date || '').startsWith(curM));
+    const vendasEf = monthTxs.filter((t) => t.type === 'venda' && !isAdvanceTx(t)).reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const credAb = monthTxs.filter((t) => t.type === 'credito_usado').reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const monthRevenue = vendasEf + credAb;
+
+    // Margem de contribuição média real (dos pedidos confirmados recentes ou fallback 65%)
+    const confirmedOrders = state.projects.filter((p) => p.status !== 'Em orçamento');
+    let sumPrice = 0;
+    let sumContrib = 0;
+    confirmedOrders.forEach((p) => {
+      const c = calculatePricing(p);
+      if (c.finalPrice > 0.01) {
+        sumPrice += c.finalPrice;
+        sumContrib += c.realContributionTotal;
+      }
+    });
+    const avgMarginRatio = sumPrice > 0.01 ? Math.max(0.15, Math.min(0.95, sumContrib / sumPrice)) : 0.65;
+
+    const fixedList = state.settings.fixedCosts || [];
+    const totalFixed = fixedList.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+    const breakEven = totalFixed > 0 ? totalFixed / avgMarginRatio : 0;
+
+    const pctBreakEven = breakEven > 0 ? Math.min(100, (monthRevenue / breakEven) * 100) : 100;
+    const pctGoal = goal > 0 ? Math.min(100, (monthRevenue / goal) * 100) : 0;
+    const faltaEmpatar = Math.max(0, breakEven - monthRevenue);
+    const faltaMeta = Math.max(0, goal - monthRevenue);
+
+    document.getElementById('goalsKpis').innerHTML = `
+      <div class="kpi-card">
+        <div class="kpi-val sage">${formatBRL(monthRevenue)}</div>
+        <div class="kpi-lbl">Faturado no mês</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">${formatBRL(totalFixed)}</div>
+        <div class="kpi-lbl">Custos fixos/mês</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val blue">${formatBRL(breakEven)}</div>
+        <div class="kpi-lbl">Ponto de equilíbrio</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val purple">${(avgMarginRatio * 100).toFixed(0)}%</div>
+        <div class="kpi-lbl">Margem média real</div>
+      </div>
+    `;
+
+    document.getElementById('goalsProgressBox').innerHTML = `
+      <div style="margin-bottom:12px;">
+        <div class="bar-header">
+          <span><strong>⚖️ Ponto de Equilíbrio</strong> (${pctBreakEven.toFixed(0)}%)</span>
+          <span>${breakEven <= 0 ? 'Sem custos fixos' : (faltaEmpatar <= 0.01 ? '✅ Empatado!' : `Falta ${formatBRL(faltaEmpatar)}`)}</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill ${faltaEmpatar > 0.01 ? 'amber' : ''}" style="width:${Math.max(2, pctBreakEven)}%;"></div>
+        </div>
+      </div>
+      <div>
+        <div class="bar-header">
+          <span><strong>🎯 Meta do Mês (${formatBRL(goal)})</strong> (${pctGoal.toFixed(0)}%)</span>
+          <span>${goal <= 0 ? 'Defina uma meta acima' : (faltaMeta <= 0.01 ? '🎉 Meta batida!' : `Falta ${formatBRL(faltaMeta)}`)}</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill ${faltaMeta > 0.01 ? 'primary' : ''}" style="width:${goal > 0 ? Math.max(2, pctGoal) : 0}%;"></div>
+        </div>
+      </div>
+    `;
+
+    const fcListEl = document.getElementById('fixedCostsList');
+    if (fixedList.length === 0) {
+      fcListEl.innerHTML = '<div class="item-sub">Nenhum custo fixo recorrente cadastrado ainda.</div>';
+    } else {
+      fcListEl.innerHTML = fixedList.map((fc) => `
+        <div class="item-row">
+          <div class="item-info">
+            <div class="item-title">${escapeHtml(fc.name)} <span class="status-pill">${escapeHtml(fc.category || 'Fixos')}</span></div>
+          </div>
+          <div class="item-right">
+            <strong>${formatBRL(fc.amount)}</strong>
+            <button type="button" class="btn btn-secondary btn-xs" data-edit-fc="${escapeHtml(fc.id)}">✏️</button>
+            <button type="button" class="btn btn-danger btn-xs" data-del-fc="${escapeHtml(fc.id)}">✕</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    const postBtn = document.getElementById('btnPostFixedCostsMonth');
+    if (postBtn) {
+      const already = Boolean(state.settings.postedFixedMonths && state.settings.postedFixedMonths[curM]);
+      postBtn.classList.toggle('hidden', fixedList.length === 0);
+      postBtn.textContent = already
+        ? `✓ Custos fixos de ${curM} já lançados (toque para relançar)`
+        : `📥 Lançar custos fixos de ${curM} (${formatBRL(totalFixed)}) no Extrato`;
+    }
+  }
+
   function renderFinanceView() {
+    document.querySelectorAll('#financeModeTabs .subtab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.finmode === state.financeMode);
+    });
+    document.getElementById('subviewFinSummary').classList.toggle('hidden', state.financeMode !== 'summary');
+    document.getElementById('subviewFinReceivables').classList.toggle('hidden', state.financeMode !== 'receivables');
+    document.getElementById('subviewFinGoals').classList.toggle('hidden', state.financeMode !== 'goals');
+
+    const recBadge = document.getElementById('receivablesCountBadge');
+    if (recBadge) recBadge.textContent = getOpenReceivablesOrders().length;
+
+    if (state.currentView === 'finance') {
+      document.getElementById('topTitle').textContent = state.financeMode === 'receivables'
+        ? 'Contas a Receber'
+        : (state.financeMode === 'goals' ? 'Metas & Fixos' : 'Financeiro');
+      const btnTop = document.getElementById('btnTopAction');
+      btnTop.textContent = state.financeMode === 'goals' ? '+ Custo Fixo' : '+ Lançar';
+      btnTop.classList.remove('hidden');
+    }
+
+    if (state.financeMode === 'receivables') {
+      renderFinanceReceivablesView();
+      return;
+    }
+    if (state.financeMode === 'goals') {
+      renderFinanceGoalsView();
+      return;
+    }
+
     document.getElementById('finPeriodChips').innerHTML = FIN_PERIODS.map((p) => `
       <button class="chip ${state.finPeriod === p.key ? 'active' : ''}" data-fin-period="${p.key}">
         ${escapeHtml(p.label)}
@@ -3559,7 +4341,74 @@
   // =========================================================================
   // 15. RENDERIZAÇÃO: AJUSTES, CATEGORIAS, MENSAGENS PADRÃO & BACKUP
   // =========================================================================
+  function getSalesChannels() {
+    const list = state.settings.salesChannels;
+    return Array.isArray(list) && list.length > 0 ? list : DEFAULT_SALES_CHANNELS.map((c) => ({ ...c }));
+  }
+
+  function renderChannelsConfigList() {
+    const el = document.getElementById('channelsConfigList');
+    if (!el) return;
+    const list = getSalesChannels();
+    el.innerHTML = list.map((ch) => {
+      const desc = ch.discountPct > 0
+        ? `Desconto de ${ch.discountPct}%`
+        : (ch.feePct > 0 ? `Taxa de ${ch.feePct}%` : 'Sem taxa (0%)');
+      return `
+        <div class="item-row">
+          <div class="item-info">
+            <div class="item-title">${escapeHtml(ch.name)}</div>
+            <div class="item-sub">${escapeHtml(desc)}</div>
+          </div>
+          <div class="item-right">
+            <button type="button" class="btn btn-secondary btn-xs" data-edit-channel="${escapeHtml(ch.id)}">✏️ Editar</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function openEditChannelModal(channel) {
+    openModal(`
+      <h3 style="margin:0 0 10px;">Editar Canal — ${escapeHtml(channel.name)}</h3>
+      <div class="form-grid">
+        <div class="form-group full">
+          <label for="chEdName">Nome do canal *</label>
+          <input id="chEdName" type="text" value="${escapeHtml(channel.name)}" />
+        </div>
+        <div class="form-group">
+          <label for="chEdFee">Taxa do canal / cartão (%)</label>
+          <input id="chEdFee" type="number" step="0.01" min="0" max="80" value="${Number(channel.feePct || 0)}" />
+        </div>
+        <div class="form-group">
+          <label for="chEdDisc">Desconto do canal (% — ex: Atacado)</label>
+          <input id="chEdDisc" type="number" step="0.5" min="0" max="80" value="${Number(channel.discountPct || 0)}" />
+        </div>
+      </div>
+      <div style="display:flex; gap:8px; margin-top:10px;">
+        <button id="btnCancelChEd" class="btn btn-secondary" style="flex:1;">Cancelar</button>
+        <button id="btnSaveChEd" class="btn btn-primary" style="flex:1;">Salvar</button>
+      </div>
+    `);
+    document.getElementById('btnCancelChEd').onclick = closeModal;
+    document.getElementById('btnSaveChEd').onclick = async () => {
+      const name = document.getElementById('chEdName').value.trim();
+      if (!name) return showToast('Informe o nome do canal.');
+      const feePct = Math.min(80, Math.max(0, Number(document.getElementById('chEdFee').value) || 0));
+      const discountPct = Math.min(80, Math.max(0, Number(document.getElementById('chEdDisc').value) || 0));
+      const list = getSalesChannels().map((c) => (c.id === channel.id ? { ...c, name, feePct, discountPct } : c));
+      state.settings.salesChannels = list;
+      await dbPut('settings', state.settings);
+      await markDataChanged();
+      closeModal();
+      renderChannelsConfigList();
+      showToast('Canal atualizado!');
+    };
+  }
+
   function renderSettingsView() {
+    const nameEl = document.getElementById('setAtelieName');
+    if (nameEl) nameEl.value = state.settings.atelieName || 'Ateliê Crochê';
     document.getElementById('setHourlyRate').value = state.settings.hourlyRate;
     document.getElementById('setOverhead').value = state.settings.overheadPercent;
     document.getElementById('setProfitMargin').value = state.settings.profitMargin;
@@ -3570,6 +4419,7 @@
 
     renderCategoriesTags();
     renderTemplatesList();
+    renderChannelsConfigList();
 
     const persistEl = document.getElementById('storagePersistInfo');
     if (storagePersisted === true) {
@@ -3878,6 +4728,10 @@
               <label for="stkInitRegular">Valor comum do inteiro (opcional)</label>
               <input id="stkInitRegular" type="number" step="0.01" min="0" placeholder="Ex: 19.00" />
             </div>
+            <div class="form-group full">
+              <label for="stkInitShip">Frete pago nesta compra (R$ — opcional, rateado no custo)</label>
+              <input id="stkInitShip" type="number" step="0.01" min="0" placeholder="0.00" />
+            </div>
             <div class="form-group full hidden" id="stkInitPromoHint" style="background:var(--surface-soft); border-radius:10px; padding:9px 10px; margin-top:-4px; margin-bottom:10px; font-size:0.8rem;"></div>
             <div class="form-group full" style="margin-bottom:0;">
               <div class="form-grid stack-xs">
@@ -3935,9 +4789,11 @@
         const remRaw = document.getElementById('stkInitRemaining').value.trim();
         const hasRem = remRaw !== '';
         const remQty = hasRem ? Number(remRaw) : fullQty;
-        const paid = Number(document.getElementById('stkInitPaid').value);
+        const prodPaid = Number(document.getElementById('stkInitPaid').value);
+        const shipCost = Math.max(0, Number(document.getElementById('stkInitShip').value) || 0);
+        const paid = prodPaid + shipCost;
         const regInput = Number(document.getElementById('stkInitRegular').value);
-        const regTotal = regInput > 0 ? regInput : paid;
+        const regTotal = (regInput > 0 ? regInput : prodPaid) + shipCost;
         const hintEl = document.getElementById('stkInitPromoHint');
 
         const isPartial = hasRem && !isNaN(remQty) && fullQty > 0 && remQty < fullQty;
@@ -3995,7 +4851,7 @@
         updateUnitLabels();
         updateInitPreview();
       };
-      ['stkInitQty', 'stkInitRemaining', 'stkInitPaid', 'stkInitRegular'].forEach((id) => {
+      ['stkInitQty', 'stkInitRemaining', 'stkInitPaid', 'stkInitRegular', 'stkInitShip'].forEach((id) => {
         document.getElementById(id).oninput = updateInitPreview;
       });
       updateUnitLabels();
@@ -4098,14 +4954,16 @@
         const initQty = Number(document.getElementById('stkInitQty').value);
         const remRaw = document.getElementById('stkInitRemaining').value.trim();
         const remQty = remRaw === '' ? initQty : Number(remRaw);
-        const initPaid = Number(document.getElementById('stkInitPaid').value);
+        const initProdPaid = Number(document.getElementById('stkInitPaid').value);
+        const initShip = Math.max(0, Number(document.getElementById('stkInitShip').value) || 0);
+        const initPaid = Number((initProdPaid + initShip).toFixed(2));
         const initRegInput = Number(document.getElementById('stkInitRegular').value);
-        const initRegular = initRegInput > 0 ? initRegInput : initPaid;
+        const initRegular = Number(((initRegInput > 0 ? initRegInput : initProdPaid) + initShip).toFixed(2));
         const initDate = document.getElementById('stkInitDate').value || todayISO();
         const method = document.getElementById('stkInitMethod').value;
         const launchFin = document.getElementById('chkStkLaunchFin').checked;
 
-        if (!initQty || initQty <= 0 || isNaN(initPaid) || initPaid < 0 || document.getElementById('stkInitPaid').value.trim() === '') {
+        if (!initQty || initQty <= 0 || isNaN(initProdPaid) || initProdPaid < 0 || document.getElementById('stkInitPaid').value.trim() === '') {
           return showToast('Informe a quantidade do rolo/pacote inteiro e o valor pago.');
         }
         if (isNaN(remQty) || remQty < 0 || remQty > initQty) {
@@ -4119,6 +4977,7 @@
         const isPartial = remQty < initQty - 0.0001;
         const noteTags = [];
         if (initRegular > initPaid + 0.009) noteTags.push('Promoção');
+        if (initShip > 0.009) noteTags.push(`Frete ${formatBRL(initShip)}`);
         if (isPartial) noteTags.push('Já aberto');
         const lotNote = noteTags.length > 0 ? `Compra inicial (${noteTags.join(' · ')})` : 'Compra inicial';
 
@@ -4137,6 +4996,8 @@
               date: initDate,
               initialQty: initQty,
               remainingQty: Number(remQty.toFixed(4)),
+              productPaid: initProdPaid,
+              shippingCost: initShip,
               totalPaid: initPaid,
               unitPrice,
               regularTotalPaid: initRegular,
@@ -4158,7 +5019,7 @@
             type: 'compra_estoque',
             date: initDate,
             amount: initPaid,
-            description: `Compra: ${name} (${formatQty(initQty, unitType)})`,
+            description: `Compra: ${name} (${formatQty(initQty, unitType)})${initShip > 0.009 ? ` + frete ${formatBRL(initShip)}` : ''}`,
             category,
             paymentMethod: method,
             stockItemId: itemId,
@@ -4202,6 +5063,10 @@
           <label for="reRegular">Valor comum do inteiro (opc.)</label>
           <input id="reRegular" type="number" step="0.01" min="0" placeholder="19.00" />
         </div>
+        <div class="form-group full">
+          <label for="reShip">Frete desta compra (R$ — opcional, rateado no custo)</label>
+          <input id="reShip" type="number" step="0.01" min="0" placeholder="0.00" />
+        </div>
         <div class="form-group full" style="margin-bottom:0;">
           <div class="form-grid stack-xs">
             <div class="form-group">
@@ -4244,9 +5109,11 @@
       const remRaw = document.getElementById('reRemaining').value.trim();
       const hasRem = remRaw !== '';
       const remQty = hasRem ? Number(remRaw) : q;
-      const p = Number(document.getElementById('rePaid').value);
+      const prodP = Number(document.getElementById('rePaid').value);
+      const shipP = Math.max(0, Number(document.getElementById('reShip').value) || 0);
+      const p = prodP + shipP;
       const regInput = Number(document.getElementById('reRegular').value);
-      const regTotal = regInput > 0 ? regInput : p;
+      const regTotal = (regInput > 0 ? regInput : prodP) + shipP;
       const hint = document.getElementById('rePriceDiffHint');
 
       const isPartial = hasRem && !isNaN(remQty) && q > 0 && remQty < q;
@@ -4303,7 +5170,7 @@
       userTouchedReFin = true;
       reFinNote.classList.add('hidden');
     };
-    ['reQty', 'reRemaining', 'rePaid', 'reRegular'].forEach((id) => {
+    ['reQty', 'reRemaining', 'rePaid', 'reRegular', 'reShip'].forEach((id) => {
       document.getElementById(id).oninput = updateHint;
     });
     document.getElementById('btnCancelRe').onclick = closeModal;
@@ -4312,15 +5179,17 @@
       const qty = Number(document.getElementById('reQty').value);
       const remRaw = document.getElementById('reRemaining').value.trim();
       const remQty = remRaw === '' ? qty : Number(remRaw);
-      const totalPaid = Number(document.getElementById('rePaid').value);
+      const prodPaid = Number(document.getElementById('rePaid').value);
+      const shipCost = Math.max(0, Number(document.getElementById('reShip').value) || 0);
+      const totalPaid = Number((prodPaid + shipCost).toFixed(2));
       const regInput = Number(document.getElementById('reRegular').value);
-      const regularTotalPaid = regInput > 0 ? regInput : totalPaid;
+      const regularTotalPaid = Number(((regInput > 0 ? regInput : prodPaid) + shipCost).toFixed(2));
       const date = document.getElementById('reDate').value || todayISO();
       const method = document.getElementById('reMethod').value;
       const customNote = document.getElementById('reNote').value.trim();
       const launchFin = document.getElementById('chkReFin').checked;
 
-      if (!qty || qty <= 0 || isNaN(totalPaid) || totalPaid < 0 || document.getElementById('rePaid').value.trim() === '') {
+      if (!qty || qty <= 0 || isNaN(prodPaid) || prodPaid < 0 || document.getElementById('rePaid').value.trim() === '') {
         return showToast('Preencha quantidade do inteiro e valor pago.');
       }
       if (isNaN(remQty) || remQty < 0 || remQty > qty) {
@@ -4332,6 +5201,7 @@
       if (!note) {
         const tags = [];
         if (regularTotalPaid > totalPaid + 0.009) tags.push('Promoção');
+        if (shipCost > 0.009) tags.push(`Frete ${formatBRL(shipCost)}`);
         if (isPartial) tags.push('Já aberto');
         note = tags.length > 0 ? `Reposição (${tags.join(' · ')})` : 'Reposição';
       }
@@ -4343,6 +5213,8 @@
         date,
         initialQty: qty,
         remainingQty: Number(remQty.toFixed(4)),
+        productPaid: prodPaid,
+        shippingCost: shipCost,
         totalPaid,
         unitPrice: totalPaid / qty,
         regularTotalPaid,
@@ -4360,7 +5232,7 @@
           type: 'compra_estoque',
           date,
           amount: totalPaid,
-          description: `Reposição: ${item.name} (${formatQty(qty, item.unitType)})`,
+          description: `Reposição: ${item.name} (${formatQty(qty, item.unitType)})${shipCost > 0.009 ? ` + frete ${formatBRL(shipCost)}` : ''}`,
           category: item.category,
           paymentMethod: method,
           stockItemId: item.id,
@@ -4474,9 +5346,10 @@
   function openEditLotModal(item, lot) {
     const isG = item.unitType === 'g';
     const existingTx = findLotFinanceTx(item.id, lot.id);
-    const curRegTotal = Number(lot.regularTotalPaid) > 0 && Number(lot.regularTotalPaid) > Number(lot.totalPaid) + 0.009
-      ? Number(lot.regularTotalPaid).toFixed(2)
-      : '';
+    const curShip = Math.max(0, Number(lot.shippingCost) || 0);
+    const curProdPaid = lot.productPaid !== undefined ? Number(lot.productPaid) : Math.max(0, (Number(lot.totalPaid) || 0) - curShip);
+    const curRegProd = Math.max(0, (Number(lot.regularTotalPaid) || 0) - curShip);
+    const curRegTotal = curRegProd > curProdPaid + 0.009 ? curRegProd.toFixed(2) : '';
     const curMethod = (existingTx && existingTx.paymentMethod) || lot.paymentMethod || 'Pix';
 
     openModal(`
@@ -4494,12 +5367,16 @@
           <input id="edLotRemQty" type="number" step="0.1" min="0" value="${lot.remainingQty}" />
         </div>
         <div class="form-group">
-          <label for="edLotPaid">Valor pago no inteiro (R$) *</label>
-          <input id="edLotPaid" type="number" step="0.01" min="0" value="${Number(lot.totalPaid || 0).toFixed(2)}" />
+          <label for="edLotPaid">Valor pago produto (R$) *</label>
+          <input id="edLotPaid" type="number" step="0.01" min="0" value="${curProdPaid.toFixed(2)}" />
         </div>
         <div class="form-group">
-          <label for="edLotRegular">Valor comum do inteiro (opc.)</label>
+          <label for="edLotRegular">Valor comum produto (opc.)</label>
           <input id="edLotRegular" type="number" step="0.01" min="0" value="${curRegTotal}" placeholder="Mesmo que pago" />
+        </div>
+        <div class="form-group full">
+          <label for="edLotShip">Frete desta compra (R$ — opcional)</label>
+          <input id="edLotShip" type="number" step="0.01" min="0" value="${curShip > 0 ? curShip.toFixed(2) : ''}" placeholder="0.00" />
         </div>
         <div class="form-group full" style="margin-bottom:0;">
           <div class="form-grid stack-xs">
@@ -4539,9 +5416,11 @@
     document.getElementById('btnSaveEdLot').onclick = async () => {
       const initQty = Number(document.getElementById('edLotInitQty').value);
       const remQty = Number(document.getElementById('edLotRemQty').value);
-      const totalPaid = Number(document.getElementById('edLotPaid').value);
+      const prodPaid = Number(document.getElementById('edLotPaid').value);
+      const shipCost = Math.max(0, Number(document.getElementById('edLotShip').value) || 0);
+      const totalPaid = Number((prodPaid + shipCost).toFixed(2));
       const regInput = Number(document.getElementById('edLotRegular').value);
-      const regularTotalPaid = regInput > 0 ? regInput : totalPaid;
+      const regularTotalPaid = Number(((regInput > 0 ? regInput : prodPaid) + shipCost).toFixed(2));
       const date = document.getElementById('edLotDate').value || todayISO();
       const paymentMethod = document.getElementById('edLotMethod').value;
       const note = document.getElementById('edLotNote').value.trim();
@@ -4559,6 +5438,8 @@
 
       lot.initialQty = initQty;
       lot.remainingQty = Number(remQty.toFixed(4));
+      lot.productPaid = prodPaid;
+      lot.shippingCost = shipCost;
       lot.totalPaid = totalPaid;
       lot.unitPrice = totalPaid / initQty;
       lot.regularTotalPaid = regularTotalPaid;
@@ -4652,7 +5533,7 @@
                   <span class="status-pill ${inFin ? 'blue' : ''}">${inFin ? '💰 No Fin.' : 'Fora do Fin.'}</span>
                 </div>
                 <div class="item-sub">
-                  Inteiro: ${formatQty(lot.initialQty, item.unitType)} (${formatUnitCost(lot.unitPrice, item.unitType)})${isPromo ? ` · Comum: ${formatBRL(regTotal)} (${formatUnitCost(regU, item.unitType)})` : ''} · ${escapeHtml(lot.note || '')}
+                  Inteiro: ${formatQty(lot.initialQty, item.unitType)} (${formatUnitCost(lot.unitPrice, item.unitType)})${Number(lot.shippingCost) > 0.009 ? ` · Frete: ${formatBRL(lot.shippingCost)}` : ''}${isPromo ? ` · Comum: ${formatBRL(regTotal)} (${formatUnitCost(regU, item.unitType)})` : ''} · ${escapeHtml(lot.note || '')}
                 </div>
                 <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:6px;">
                   ${!isEmpty ? `<button class="btn btn-amber btn-xs" data-direct-deduct-lot="${escapeHtml(lot.id)}" title="Registrar baixa direta neste lote">− Baixar</button>` : ''}
@@ -4875,8 +5756,8 @@
     document.getElementById('btnClosePicker').onclick = closeModal;
   }
 
-  function openRecordPaymentModal() {
-    const p = getCurrentProject();
+  function openRecordPaymentModal(targetOrder = null, onDoneCallback = null) {
+    const p = targetOrder || getCurrentProject();
     if (!p) return;
     const c = calculatePricing(p);
     const linkedClient = getClientById(p.clientId);
@@ -4943,10 +5824,12 @@
 
       <div id="paySummaryHint" class="item-sub" style="background:var(--surface-soft); border-radius:10px; padding:9px 10px; margin-bottom:10px;"></div>
 
-      <label class="checkbox-row">
-        <input id="chkMarkDelivered" type="checkbox" ${c.balanceDue <= (defaultCash + defaultCreditUse) + 0.01 ? 'checked' : ''} />
-        <span>Marcar peça como "Entregue" ao quitar</span>
-      </label>
+      ${p.status !== 'Entregue' ? `
+        <label class="checkbox-row">
+          <input id="chkMarkDelivered" type="checkbox" ${c.balanceDue <= (defaultCash + defaultCreditUse) + 0.01 ? 'checked' : ''} />
+          <span>Marcar pedido como "Entregue" ao quitar</span>
+        </label>
+      ` : '<div class="item-sub" style="margin-bottom:8px;">✓ Este pedido já está marcado como Entregue.</div>'}
       <div style="display:flex; gap:8px; margin-top:10px;">
         <button id="btnCancelPay" class="btn btn-secondary" style="flex:1;">Cancelar</button>
         <button id="btnConfirmPay" class="btn btn-sage" style="flex:1;">Confirmar Pagamento</button>
@@ -5002,7 +5885,8 @@
       const date = document.getElementById('payDate').value || todayISO();
       const paymentMethod = document.getElementById('payMethod').value;
       const descPrefix = document.getElementById('payDesc').value;
-      const markDel = document.getElementById('chkMarkDelivered').checked;
+      const chkMarkEl = document.getElementById('chkMarkDelivered');
+      const markDel = Boolean(chkMarkEl && chkMarkEl.checked);
 
       if (creditToUse < 0 || cashAmount < 0 || (creditToUse + cashAmount) <= 0.009) {
         return showToast('Informe um valor recebido ou um valor de crédito maior que zero.');
@@ -5052,7 +5936,15 @@
       } else {
         await saveProject(p, true);
       }
-      renderPricingTab();
+      if (typeof onDoneCallback === 'function') {
+        onDoneCallback();
+      } else if (state.currentView === 'detail' && state.currentProjectId === p.id) {
+        renderPricingTab();
+      } else if (state.currentView === 'projects') {
+        renderProjectsView();
+      } else if (state.currentView === 'finance') {
+        renderFinanceView();
+      }
       if (creditToUse > 0 && cashAmount > 0) {
         showToast(`Abatido ${formatBRL(creditToUse)} do crédito + ${formatBRL(cashAmount)} registrados!`);
       } else if (creditToUse > 0) {
@@ -7420,12 +8312,671 @@
   }
 
   // =========================================================================
+  // 17C. FERRAMENTAS v4.0 (TELA ACESA, CHECKLIST, CALC. FIO, CANAIS, PDF, CSV)
+  // =========================================================================
+  function updateWakeLockButton() {
+    const btn = document.getElementById('btnWakeLock');
+    if (!btn) return;
+    if (state.wakeLockEnabled) {
+      btn.textContent = '☀️ Tela acesa: ON';
+      btn.classList.add('wake-active');
+    } else {
+      btn.textContent = '☀️ Tela acesa: OFF';
+      btn.classList.remove('wake-active');
+    }
+  }
+
+  async function acquireWakeLock(silent = false) {
+    if (!('wakeLock' in navigator) || !navigator.wakeLock || !navigator.wakeLock.request) {
+      state.wakeLockEnabled = false;
+      updateWakeLockButton();
+      if (!silent) showToast('Seu navegador não suporta manter a tela acesa automaticamente.');
+      return false;
+    }
+    try {
+      if (state.wakeLockSentinel) {
+        await state.wakeLockSentinel.release().catch(() => {});
+      }
+      state.wakeLockSentinel = await navigator.wakeLock.request('screen');
+      state.wakeLockSentinel.addEventListener('release', () => {
+        state.wakeLockSentinel = null;
+      });
+      state.wakeLockEnabled = true;
+      updateWakeLockButton();
+      if (!silent) showToast('☀️ Modo Tela Acesa ativado!');
+      return true;
+    } catch {
+      state.wakeLockEnabled = false;
+      updateWakeLockButton();
+      if (!silent) showToast('Não foi possível manter a tela acesa agora.');
+      return false;
+    }
+  }
+
+  async function releaseWakeLock(silent = false) {
+    state.wakeLockEnabled = false;
+    if (state.wakeLockSentinel) {
+      try {
+        await state.wakeLockSentinel.release();
+      } catch {
+        // ignore
+      }
+      state.wakeLockSentinel = null;
+    }
+    updateWakeLockButton();
+    if (!silent) showToast('Modo Tela Acesa desativado.');
+  }
+
+  async function toggleWakeLock() {
+    if (state.wakeLockEnabled) await releaseWakeLock();
+    else await acquireWakeLock();
+  }
+
+  // Checklist Interativo de Etapas / Carreiras
+  function renderChecklist(item) {
+    const list = (item && Array.isArray(item.checklist)) ? item.checklist : [];
+    const total = list.length;
+    const doneCount = list.filter((x) => x.done).length;
+    const progEl = document.getElementById('checklistProgress');
+    const barWrap = document.getElementById('checklistBarWrap');
+    const barFill = document.getElementById('checklistBarFill');
+    const listEl = document.getElementById('checklistItemsList');
+    if (!progEl || !listEl) return;
+
+    progEl.textContent = total > 0 ? `${doneCount}/${total} concluídas` : '0 etapas';
+    if (barWrap && barFill) {
+      barWrap.classList.toggle('hidden', total === 0);
+      barFill.style.width = total > 0 ? `${Math.round((doneCount / total) * 100)}%` : '0%';
+    }
+
+    if (total === 0) {
+      listEl.innerHTML = '<div class="item-sub">Adicione etapas acima ou importe as linhas da receita para ir marcando conforme crocheta.</div>';
+      return;
+    }
+
+    listEl.innerHTML = list.map((step) => `
+      <div class="checklist-row">
+        <input type="checkbox" data-chk-step="${escapeHtml(step.id)}" ${step.done ? 'checked' : ''} />
+        <div class="checklist-text ${step.done ? 'done' : ''}" data-chk-step-txt="${escapeHtml(step.id)}">${escapeHtml(step.text)}</div>
+        <button type="button" class="btn btn-danger btn-xs" data-del-step="${escapeHtml(step.id)}" title="Remover etapa">✕</button>
+      </div>
+    `).join('');
+  }
+
+  async function addChecklistItem() {
+    const order = getCurrentProject();
+    const item = getCurrentItem(order);
+    const inp = document.getElementById('inpChecklistItem');
+    if (!order || !item || !inp) return;
+    const text = inp.value.trim();
+    if (!text) return showToast('Digite a etapa ou carreira.');
+    item.checklist = Array.isArray(item.checklist) ? item.checklist : [];
+    item.checklist.push({ id: uid(), text, done: false });
+    inp.value = '';
+    await saveProject(order, false);
+    renderChecklist(item);
+  }
+
+  async function importRecipeLinesToChecklist() {
+    const order = getCurrentProject();
+    const item = getCurrentItem(order);
+    if (!order || !item) return;
+    const raw = (document.getElementById('recipeText').value || '').trim();
+    if (!raw) return showToast('Escreva o passo a passo na Receita primeiro.');
+    const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (lines.length === 0) return showToast('Nenhuma linha encontrada na receita.');
+    item.checklist = Array.isArray(item.checklist) ? item.checklist : [];
+    const existingSet = new Set(item.checklist.map((x) => x.text.toLowerCase()));
+    let added = 0;
+    for (const ln of lines) {
+      if (!existingSet.has(ln.toLowerCase())) {
+        item.checklist.push({ id: uid(), text: ln, done: false });
+        existingSet.add(ln.toLowerCase());
+        added++;
+      }
+    }
+    if (added === 0) return showToast('Todas as linhas da receita já estão no checklist.');
+    await saveProject(order, false);
+    renderChecklist(item);
+    showToast(`${added} ${added === 1 ? 'etapa importada' : 'etapas importadas'} da receita!`);
+  }
+
+  // Calculadora Rápida de Estimativa de Fio
+  function openYarnCalculatorModal() {
+    let calcTab = 'swatch'; // 'swatch' | 'yield'
+    const yarnStock = state.inventory.filter((i) => i.unitType === 'g');
+
+    openModal(`
+      <h3 style="margin:0 0 8px;">🧶 Calculadora de Estimativa de Fio</h3>
+      <div class="subtabs" id="ycTabs" style="margin-bottom:12px;">
+        <button type="button" class="subtab active" data-yctab="swatch">📐 Por Amostra (10×10)</button>
+        <button type="button" class="subtab" data-yctab="yield">⚖️ Rendimento da Sobra</button>
+      </div>
+
+      <div id="ycPanelSwatch">
+        <p class="item-sub" style="margin:0 0 10px;">
+          Pese sua amostra de crochê na balança e informe as medidas finais para estimar quantos gramas e novelos vai precisar.
+        </p>
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="ycSwWeight">Peso da amostra (g)</label>
+            <input id="ycSwWeight" type="number" step="0.5" min="1" value="18" />
+          </div>
+          <div class="form-group">
+            <label for="ycSwArea">Área da amostra (cm²)</label>
+            <input id="ycSwArea" type="number" step="1" min="1" value="100" title="10×10 cm = 100 cm²" />
+          </div>
+          <div class="form-group">
+            <label for="ycPieceW">Largura da peça (cm)</label>
+            <input id="ycPieceW" type="number" step="0.5" min="1" value="28" />
+          </div>
+          <div class="form-group">
+            <label for="ycPieceH">Altura da peça (cm)</label>
+            <input id="ycPieceH" type="number" step="0.5" min="1" value="22" />
+          </div>
+          <div class="form-group">
+            <label for="ycFaces">Faces / Lados (ex: 2 p/ bolsa)</label>
+            <input id="ycFaces" type="number" step="0.5" min="0.5" value="2" />
+          </div>
+          <div class="form-group">
+            <label for="ycMargin">Margem segurança (%)</label>
+            <input id="ycMargin" type="number" step="5" min="0" value="10" />
+          </div>
+          <div class="form-group full">
+            <label for="ycRollW">Peso de 1 novelo/rolo fechado (g)</label>
+            <input id="ycRollW" type="number" step="10" min="10" value="500" />
+          </div>
+        </div>
+        <div id="ycSwatchResult" style="background:var(--sage-soft); border:1px solid #C8DFD0; border-radius:12px; padding:11px; font-size:0.86rem; margin-bottom:10px;"></div>
+      </div>
+
+      <div id="ycPanelYield" class="hidden">
+        <p class="item-sub" style="margin:0 0 10px;">
+          Descubra quantas peças iguais (ex: chaveiros) ainda rendem com a sobra de fio que você tem no estoque ou na balança.
+        </p>
+        <div class="form-grid">
+          ${yarnStock.length > 0 ? `
+            <div class="form-group full">
+              <label for="ycYieldStockSel">Puxar saldo de um fio do Estoque (opcional)</label>
+              <select id="ycYieldStockSel">
+                <option value="">— Digitar gramas manualmente —</option>
+                ${yarnStock.map((it) => {
+                  const s = getStockStats(it);
+                  return `<option value="${s.totalRemaining}">${escapeHtml(it.name)}${it.colorLot ? ` (${escapeHtml(it.colorLot)})` : ''} — ${formatQty(s.totalRemaining, 'g')}</option>`;
+                }).join('')}
+              </select>
+            </div>
+          ` : ''}
+          <div class="form-group">
+            <label for="ycAvailG">Fio disponível (g)</label>
+            <input id="ycAvailG" type="number" step="1" min="1" value="350" />
+          </div>
+          <div class="form-group">
+            <label for="ycPerPieceG">Gasto por 1 peça (g)</label>
+            <input id="ycPerPieceG" type="number" step="0.5" min="0.5" value="22" />
+          </div>
+        </div>
+        <div id="ycYieldResult" style="background:var(--sage-soft); border:1px solid #C8DFD0; border-radius:12px; padding:11px; font-size:0.86rem; margin-bottom:10px;"></div>
+      </div>
+
+      <button id="btnCloseYc" class="btn btn-secondary btn-block">Fechar</button>
+    `);
+
+    const calcSwatch = () => {
+      const swW = Number(document.getElementById('ycSwWeight').value) || 0;
+      const swA = Number(document.getElementById('ycSwArea').value) || 100;
+      const pw = Number(document.getElementById('ycPieceW').value) || 0;
+      const ph = Number(document.getElementById('ycPieceH').value) || 0;
+      const faces = Number(document.getElementById('ycFaces').value) || 1;
+      const marg = Number(document.getElementById('ycMargin').value) || 0;
+      const rollW = Number(document.getElementById('ycRollW').value) || 500;
+      const resEl = document.getElementById('ycSwatchResult');
+      if (swW <= 0 || swA <= 0 || pw <= 0 || ph <= 0) {
+        resEl.textContent = 'Preencha os campos acima para calcular.';
+        return;
+      }
+      const totalArea = pw * ph * faces;
+      const baseGrams = (totalArea / swA) * swW;
+      const withMargin = baseGrams * (1 + marg / 100);
+      const rolls = rollW > 0 ? Math.ceil(withMargin / rollW) : 1;
+      resEl.innerHTML = `
+        🧶 <strong>Estimativa de fio: ${Math.round(withMargin)} g</strong> <span class="item-sub">(base ${Math.round(baseGrams)}g + ${marg}% folga)</span><br />
+        📦 <strong>Novelos necessários (${rollW}g): ${rolls} ${rolls === 1 ? 'novelo' : 'novelos'}</strong> (${(withMargin / rollW).toFixed(2).replace('.', ',')} un)
+      `;
+    };
+
+    const calcYield = () => {
+      const avail = Number(document.getElementById('ycAvailG').value) || 0;
+      const per = Number(document.getElementById('ycPerPieceG').value) || 0;
+      const resEl = document.getElementById('ycYieldResult');
+      if (avail <= 0 || per <= 0) {
+        resEl.textContent = 'Informe o fio disponível e o gasto por peça.';
+        return;
+      }
+      const count = Math.floor(avail / per);
+      const leftover = Math.max(0, avail - count * per);
+      resEl.innerHTML = `
+        ✨ <strong>Rende ${count} ${count === 1 ? 'peça completa' : 'peças completas'}</strong><br />
+        ⚖️ Sobra aproximada: <strong>${leftover.toFixed(1).replace('.', ',')} g</strong>
+      `;
+    };
+
+    document.querySelectorAll('[data-yctab]').forEach((btn) => {
+      btn.onclick = () => {
+        calcTab = btn.dataset.yctab;
+        document.querySelectorAll('[data-yctab]').forEach((b) => b.classList.toggle('active', b.dataset.yctab === calcTab));
+        document.getElementById('ycPanelSwatch').classList.toggle('hidden', calcTab !== 'swatch');
+        document.getElementById('ycPanelYield').classList.toggle('hidden', calcTab !== 'yield');
+      };
+    });
+
+    ['ycSwWeight', 'ycSwArea', 'ycPieceW', 'ycPieceH', 'ycFaces', 'ycMargin', 'ycRollW'].forEach((id) => {
+      document.getElementById(id).oninput = calcSwatch;
+    });
+    ['ycAvailG', 'ycPerPieceG'].forEach((id) => {
+      document.getElementById(id).oninput = calcYield;
+    });
+    const selStk = document.getElementById('ycYieldStockSel');
+    if (selStk) {
+      selStk.onchange = () => {
+        if (selStk.value !== '') {
+          document.getElementById('ycAvailG').value = Number(selStk.value).toFixed(1);
+          calcYield();
+        }
+      };
+    }
+
+    calcSwatch();
+    calcYield();
+    document.getElementById('btnCloseYc').onclick = closeModal;
+  }
+
+  // Simulador de Preço por Canal de Venda
+  function openChannelSimulatorModal({ title, basePrice, realMaterialsCost, hours }) {
+    const channels = getSalesChannels();
+    let simBase = Math.max(0, Number(basePrice) || 0);
+
+    openModal(`
+      <h3 style="margin:0 0 4px;">🧮 Simulador por Canal de Venda</h3>
+      <p class="item-sub" style="margin:0 0 10px;">
+        <strong>${escapeHtml(title)}</strong> · Custo real mat.: <strong>${formatBRL(realMaterialsCost)}</strong>${hours > 0.001 ? ` · Tempo: <strong>${formatShortDuration(hours * 3600000)}</strong>` : ''}
+      </p>
+
+      <div class="form-group">
+        <label for="simBasePriceInp">Preço base no Pix / à vista (R$)</label>
+        <input id="simBasePriceInp" type="number" step="0.5" min="0" value="${simBase.toFixed(2)}" />
+      </div>
+
+      <div class="subtabs" id="simModeTabs" style="margin-bottom:8px;">
+        <button type="button" class="subtab active" data-simmode="preserve">Manter meu líquido</button>
+        <button type="button" class="subtab" data-simmode="same">Cobrar o mesmo preço</button>
+      </div>
+
+      <div id="simTableWrap" style="overflow-x:auto;"></div>
+      <p class="item-sub" style="margin:10px 0 12px;">
+        💡 Você pode personalizar as taxas (%) de cada canal na aba <strong>Ajustes → Canais de Venda</strong>.
+      </p>
+      <button id="btnCloseSim" class="btn btn-secondary btn-block">Fechar</button>
+    `);
+
+    let mode = 'preserve';
+    const renderSimTable = () => {
+      const bp = Math.max(0, Number(document.getElementById('simBasePriceInp').value) || 0);
+      const rows = channels.map((ch) => {
+        const fee = Math.min(80, Math.max(0, Number(ch.feePct) || 0));
+        const disc = Math.min(80, Math.max(0, Number(ch.discountPct) || 0));
+
+        let chargePrice;
+        if (disc > 0) {
+          chargePrice = bp * (1 - disc / 100);
+        } else if (mode === 'preserve') {
+          chargePrice = fee > 0 ? bp / (1 - fee / 100) : bp;
+        } else {
+          chargePrice = bp;
+        }
+
+        const feeVal = chargePrice * (fee / 100);
+        const netReceived = chargePrice - feeVal;
+        const realProfit = netReceived - realMaterialsCost;
+        const marginPct = chargePrice > 0.001 ? (realProfit / chargePrice) * 100 : 0;
+        const rateTxt = disc > 0 ? `−${disc}%` : `${fee}%`;
+        const profitColor = realProfit >= 0 ? 'var(--sage)' : 'var(--danger)';
+
+        return `
+          <tr>
+            <td><strong>${escapeHtml(ch.name)}</strong><div class="item-sub">${rateTxt}</div></td>
+            <td class="num"><strong>${formatBRL(chargePrice)}</strong></td>
+            <td class="num">${formatBRL(netReceived)}</td>
+            <td class="num"><strong style="color:${profitColor};">${formatBRL(realProfit)}</strong><div class="item-sub">${marginPct.toFixed(0)}%</div></td>
+          </tr>
+        `;
+      }).join('');
+
+      document.getElementById('simTableWrap').innerHTML = `
+        <table class="sim-table">
+          <thead>
+            <tr>
+              <th>Canal</th>
+              <th class="num">Cobrar</th>
+              <th class="num">Líquido</th>
+              <th class="num">Lucro real</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      `;
+    };
+
+    document.querySelectorAll('[data-simmode]').forEach((btn) => {
+      btn.onclick = () => {
+        mode = btn.dataset.simmode;
+        document.querySelectorAll('[data-simmode]').forEach((b) => b.classList.toggle('active', b.dataset.simmode === mode));
+        renderSimTable();
+      };
+    });
+    document.getElementById('simBasePriceInp').oninput = renderSimTable;
+    document.getElementById('btnCloseSim').onclick = closeModal;
+    renderSimTable();
+  }
+
+  // Impressão / PDF Imprimível 100% Offline via iframe oculto (sem bloqueio de pop-up)
+  function printHtmlDocument(htmlDoc) {
+    const oldFrame = document.getElementById('ateliePrintFrame');
+    if (oldFrame) oldFrame.remove();
+
+    const iframe = document.createElement('iframe');
+    iframe.id = 'ateliePrintFrame';
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentWindow.document;
+    doc.open();
+    doc.write(htmlDoc);
+    doc.close();
+
+    setTimeout(() => {
+      try {
+        iframe.contentWindow.focus();
+        iframe.contentWindow.print();
+      } catch (err) {
+        console.error(err);
+        showToast('Não foi possível abrir a janela de impressão/PDF.');
+      }
+    }, 250);
+  }
+
+  function printOrderPdf(order) {
+    if (!order) return;
+    const c = calculatePricing(order);
+    const linked = getClientById(order.clientId);
+    const cliName = (linked && linked.name) || order.clientName || 'Cliente';
+    const cliPhone = (linked && linked.phone) || order.clientPhone || '';
+    const cliAddr = (linked && linked.address) || '';
+    const atelieName = (state.settings.atelieName || 'Ateliê Crochê').trim();
+    const pixKey = (state.settings.pixKey || '').trim();
+    const care = (order.careInstructions || state.settings.careDefault || '').trim();
+    const isQuote = order.status === 'Em orçamento';
+    const docType = isQuote ? 'ORÇAMENTO DE ENCOMENDA' : (c.balanceDue <= 0.04 ? 'RECIBO DE PEDIDO QUITADO' : 'RESUMO DO PEDIDO');
+    const payments = getProjectPayments(order.id);
+
+    const itemRows = c.itemsBreakdown.map(({ item, calc }) => `
+      <tr>
+        <td>
+          <strong>${escapeHtml(item.name)}</strong>
+          ${item.yarnType ? `<div style="font-size:11px;color:#666;">Fio: ${escapeHtml(item.yarnType)}${item.colorLot ? ` (${escapeHtml(item.colorLot)})` : ''}</div>` : ''}
+          ${item.dimensions ? `<div style="font-size:11px;color:#666;">Dimensões: ${escapeHtml(item.dimensions)}</div>` : ''}
+        </td>
+        <td class="num">${calc.quantity}</td>
+        <td class="num">${formatBRL(calc.unitFinalPrice)}</td>
+        <td class="num"><strong>${formatBRL(calc.finalPrice)}</strong></td>
+      </tr>
+    `).join('');
+
+    const htmlDoc = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8" /><title>${escapeHtml(docType)} - ${escapeHtml(order.name)}</title>
+      <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #2D2A26; padding: 28px; max-width: 720px; margin: 0 auto; line-height: 1.45; }
+        .hdr { display:flex; justify-content:space-between; align-items:flex-start; border-bottom: 2px solid #C26D53; padding-bottom: 14px; margin-bottom: 18px; }
+        .brand { font-size: 22px; font-weight: 800; color: #A6563E; }
+        .doc-tag { font-size: 12px; font-weight: 700; letter-spacing: 0.06em; color: #4F735F; text-transform: uppercase; }
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 18px; background: #FAF7F2; padding: 12px 14px; border-radius: 10px; font-size: 13px; }
+        table { width: 100%; border-collapse: collapse; margin-bottom: 18px; font-size: 13px; }
+        th, td { padding: 9px 8px; border-bottom: 1px solid #E6DDD1; text-align: left; vertical-align: top; }
+        th { background: #F3EDE4; font-size: 12px; color: #555; }
+        .num { text-align: right; white-space: nowrap; }
+        .totals { width: 280px; margin-left: auto; font-size: 13px; }
+        .totals div { display:flex; justify-content:space-between; padding: 4px 0; }
+        .totals .grand { font-size: 16px; font-weight: 800; color: #3D5B4A; border-top: 2px solid #4F735F; margin-top: 6px; padding-top: 8px; }
+        .box { background: #FAF7F2; border: 1px solid #E6DDD1; border-radius: 10px; padding: 12px 14px; margin-top: 16px; font-size: 12px; }
+        .foot { margin-top: 24px; text-align: center; font-size: 11px; color: #888; }
+      </style></head><body>
+      <div class="hdr">
+        <div>
+          <div class="brand">🧶 ${escapeHtml(atelieName)}</div>
+          <div style="font-size:12px;color:#6E665D;">Emitido em ${formatDateBR(todayISO())}</div>
+        </div>
+        <div style="text-align:right;">
+          <div class="doc-tag">${escapeHtml(docType)}</div>
+          <div style="font-size:13px;font-weight:600;margin-top:3px;">${escapeHtml(order.name)}</div>
+        </div>
+      </div>
+
+      <div class="grid">
+        <div>
+          <div><strong>Cliente:</strong> ${escapeHtml(cliName)}</div>
+          ${cliPhone ? `<div><strong>WhatsApp:</strong> ${escapeHtml(cliPhone)}</div>` : ''}
+          ${cliAddr ? `<div><strong>Endereço:</strong> ${escapeHtml(cliAddr)}</div>` : ''}
+        </div>
+        <div>
+          <div><strong>Status:</strong> ${escapeHtml(order.status)}</div>
+          ${order.dueDate ? `<div><strong>Previsão / Entrega:</strong> ${formatDateBR(order.dueDate)}</div>` : ''}
+          ${pixKey ? `<div><strong>Chave Pix:</strong> ${escapeHtml(pixKey)}</div>` : ''}
+        </div>
+      </div>
+
+      <table>
+        <thead><tr><th>Peça</th><th class="num">Qtd</th><th class="num">Unitário</th><th class="num">Subtotal</th></tr></thead>
+        <tbody>${itemRows}</tbody>
+      </table>
+
+      <div class="totals">
+        ${c.discountAmount > 0.01 ? `<div><span>Subtotal:</span><span>${formatBRL(c.suggestedPrice)}</span></div><div><span>Desconto:</span><span>−${formatBRL(c.discountAmount)}</span></div>` : ''}
+        <div class="grand"><span>Valor Total:</span><span>${formatBRL(c.finalPrice)}</span></div>
+        ${c.depositPaid > 0.01 ? `<div><span>Já pago / abatido:</span><span>${formatBRL(c.depositPaid)}</span></div>` : ''}
+        <div><span><strong>Saldo a pagar:</strong></span><span><strong>${formatBRL(c.balanceDue)}</strong></span></div>
+      </div>
+
+      ${payments.length > 0 ? `
+        <div class="box">
+          <strong>Histórico de Pagamentos:</strong>
+          ${payments.map((tx) => `<div>• ${formatDateBR(tx.date)} — ${escapeHtml(tx.description)} (${escapeHtml(tx.paymentMethod || 'Pix')}): <strong>${formatBRL(tx.amount)}</strong></div>`).join('')}
+        </div>
+      ` : ''}
+
+      ${care ? `<div class="box"><strong>✨ Cuidados com suas peças:</strong><br />${escapeHtml(care)}</div>` : ''}
+      <div class="foot">Obrigado por apoiar o trabalho artesanal feito à mão! · ${escapeHtml(atelieName)}</div>
+    </body></html>`;
+
+    printHtmlDocument(htmlDoc);
+  }
+
+  function printFinanceReportPdf() {
+    const range = getFinanceDateRange();
+    const atelieName = (state.settings.atelieName || 'Ateliê Crochê').trim();
+    const inRange = state.transactions
+      .filter((t) => t.date >= range.start && t.date <= range.end)
+      .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+
+    const vendas = inRange.filter((t) => t.type === 'venda').reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const compras = inRange.filter((t) => t.type === 'compra_estoque').reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const despesas = inRange.filter((t) => t.type === 'despesa').reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const saldo = vendas - compras - despesas;
+
+    const vendasEf = inRange.filter((t) => t.type === 'venda' && !isAdvanceTx(t)).reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const credAb = inRange.filter((t) => t.type === 'credito_usado').reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const receitaReal = vendasEf + credAb;
+
+    const paidByProject = {};
+    inRange.filter((t) => (t.type === 'venda' || t.type === 'credito_usado') && t.projectId).forEach((t) => {
+      paidByProject[t.projectId] = (paidByProject[t.projectId] || 0) + (Number(t.amount) || 0);
+    });
+    let cmv = 0;
+    for (const [projId, paidP] of Object.entries(paidByProject)) {
+      const proj = state.projects.find((p) => p.id === projId);
+      if (!proj) continue;
+      const calc = calculatePricing(proj);
+      const denom = Math.max(calc.finalPrice, calc.depositPaid, paidP, 1);
+      cmv += calc.realMaterialsCost * Math.min(1, paidP / denom);
+    }
+    const lucroReal = receitaReal - cmv - despesas;
+
+    const rows = inRange.map((t) => {
+      const sign = t.type === 'venda' ? '+' : (t.type === 'credito_usado' ? 'Créd. ' : '−');
+      return `<tr><td>${formatDateBR(t.date)}</td><td>${escapeHtml(t.description)}</td><td>${escapeHtml(t.category || '')}</td><td>${escapeHtml(t.paymentMethod || '')}</td><td class="num">${sign}${formatBRL(t.amount)}</td></tr>`;
+    }).join('');
+
+    const htmlDoc = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8" /><title>Relatório Financeiro - ${escapeHtml(range.label)}</title>
+      <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #2D2A26; padding: 26px; max-width: 780px; margin: 0 auto; line-height: 1.4; }
+        .hdr { display:flex; justify-content:space-between; border-bottom:2px solid #4F735F; padding-bottom:10px; margin-bottom:16px; }
+        .kpis { display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; margin-bottom:18px; }
+        .kpi { background:#FAF7F2; border:1px solid #E6DDD1; border-radius:8px; padding:10px; text-align:center; }
+        .kpi strong { display:block; font-size:16px; color:#3D5B4A; }
+        .kpi span { font-size:11px; color:#666; }
+        table { width:100%; border-collapse:collapse; font-size:12px; }
+        th, td { padding:7px 6px; border-bottom:1px solid #E6DDD1; text-align:left; }
+        th { background:#F3EDE4; }
+        .num { text-align:right; white-space:nowrap; }
+      </style></head><body>
+      <div class="hdr">
+        <div><strong style="font-size:20px;color:#A6563E;">🧶 ${escapeHtml(atelieName)}</strong><div style="font-size:12px;color:#666;">Relatório Financeiro — ${escapeHtml(range.label)}</div></div>
+        <div style="font-size:12px;color:#666;">Emitido em ${formatDateBR(todayISO())}</div>
+      </div>
+      <div class="kpis">
+        <div class="kpi"><strong>${formatBRL(vendas)}</strong><span>Entradas (Vendas)</span></div>
+        <div class="kpi"><strong>${formatBRL(compras)}</strong><span>Compras Estoque</span></div>
+        <div class="kpi"><strong>${formatBRL(despesas)}</strong><span>Outras Despesas</span></div>
+        <div class="kpi"><strong>${formatBRL(saldo)}</strong><span>Saldo de Caixa</span></div>
+        <div class="kpi"><strong>${formatBRL(cmv)}</strong><span>Custo Real Materiais</span></div>
+        <div class="kpi"><strong>${formatBRL(lucroReal)}</strong><span>Lucro Líquido Real</span></div>
+      </div>
+      <table>
+        <thead><tr><th>Data</th><th>Descrição</th><th>Categoria</th><th>Pagto</th><th class="num">Valor</th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="5">Nenhuma movimentação neste período.</td></tr>'}</tbody>
+      </table>
+    </body></html>`;
+
+    printHtmlDocument(htmlDoc);
+  }
+
+  // Exportação CSV (UTF-8 com BOM e separador ';' para abrir direto no Excel PT-BR)
+  function csvCell(val) {
+    const s = String(val ?? '').replace(/\r?\n/g, ' ').replace(/"/g, '""');
+    return `"${s}"`;
+  }
+
+  function csvNum(val) {
+    return (Number(val) || 0).toFixed(2).replace('.', ',');
+  }
+
+  function downloadCsv(filename, headers, rows) {
+    const lines = [
+      headers.map(csvCell).join(';'),
+      ...rows.map((r) => r.map(csvCell).join(';'))
+    ];
+    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast(`Planilha ${filename} baixada!`);
+  }
+
+  function exportCsvOrders() {
+    const headers = ['Pedido', 'Status', 'Cliente', 'Entrega', 'Peças', 'Qtd Total', 'Horas', 'Custo Real Mat (R$)', 'Valor Final (R$)', 'Pago (R$)', 'A Receber (R$)', 'Lucro Real (R$)'];
+    const rows = state.projects.map((p) => {
+      const c = calculatePricing(p);
+      const linked = getClientById(p.clientId);
+      const cli = linked ? linked.name : (p.clientName || '');
+      const piecesDesc = getOrderItems(p).map((it) => `${getItemQuantity(it)}x ${it.name}`).join(' | ');
+      return [
+        p.name,
+        p.status,
+        cli,
+        p.dueDate ? formatDateBR(p.dueDate) : '',
+        piecesDesc,
+        c.totalUnits,
+        c.hours.toFixed(2).replace('.', ','),
+        csvNum(c.realMaterialsCost),
+        csvNum(c.finalPrice),
+        csvNum(c.depositPaid),
+        csvNum(c.balanceDue),
+        csvNum(c.realContributionTotal)
+      ];
+    });
+    downloadCsv(`pedidos-atelie-${todayISO()}.csv`, headers, rows);
+  }
+
+  function exportCsvStock() {
+    const headers = ['Produto', 'Categoria', 'Cor/Espec.', 'Unidade', 'Saldo Atual', 'Alerta Mínimo', 'Status', 'Último Custo Unit. (R$)', 'Valor Orçamento Unit. (R$)', 'Valor Saldo Estoque (R$)', 'Link Loja'];
+    const rows = state.inventory.map((it) => {
+      const s = getStockStats(it);
+      const stLbl = s.status === 'out' ? 'Em falta' : (s.status === 'low' ? 'Estoque baixo' : 'Em estoque');
+      return [
+        it.name,
+        it.category,
+        it.colorLot || '',
+        it.unitType,
+        String(Number(s.totalRemaining.toFixed(2))).replace('.', ','),
+        String(Number(it.minStock) || 0).replace('.', ','),
+        stLbl,
+        (Number(s.latestUnitPrice) || 0).toFixed(4).replace('.', ','),
+        (Number(s.latestRegularUnitPrice) || 0).toFixed(4).replace('.', ','),
+        csvNum(s.stockValue),
+        it.supplierUrl || ''
+      ];
+    });
+    downloadCsv(`estoque-atelie-${todayISO()}.csv`, headers, rows);
+  }
+
+  function exportCsvFinance(onlyRange = false) {
+    let list = [...state.transactions];
+    if (onlyRange) {
+      const range = getFinanceDateRange();
+      list = list.filter((t) => t.date >= range.start && t.date <= range.end);
+    }
+    list.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+    const headers = ['Data', 'Tipo', 'Descrição', 'Categoria', 'Forma Pagamento', 'Valor (R$)'];
+    const rows = list.map((t) => {
+      const tp = t.type === 'venda' ? 'Venda' : (t.type === 'credito_usado' ? 'Crédito Abatido' : (t.type === 'compra_estoque' ? 'Compra Estoque' : 'Despesa'));
+      const signed = (t.type === 'compra_estoque' || t.type === 'despesa') ? -(Number(t.amount) || 0) : (Number(t.amount) || 0);
+      return [
+        formatDateBR(t.date),
+        tp,
+        t.description || '',
+        t.category || '',
+        t.paymentMethod || '',
+        csvNum(signed)
+      ];
+    });
+    downloadCsv(`financeiro-atelie-${todayISO()}.csv`, headers, rows);
+  }
+
+  // =========================================================================
   // 18. BACKUP (DOWNLOAD + WEB SHARE API) & RESTAURAÇÃO (v1 a v5)
   // =========================================================================
   function buildBackupBlob() {
     const payload = {
       app: 'AtelieCrochePWA',
-      version: 5,
+      version: 6,
       exportedAt: new Date().toISOString(),
       settings: state.settings,
       models: state.models,
@@ -7561,7 +9112,12 @@
             : DEFAULT_CATEGORIES,
           messageTemplates: Array.isArray(data.settings.messageTemplates) && data.settings.messageTemplates.length > 0
             ? data.settings.messageTemplates
-            : DEFAULT_TEMPLATES
+            : DEFAULT_TEMPLATES,
+          salesChannels: Array.isArray(data.settings.salesChannels) && data.settings.salesChannels.length > 0
+            ? data.settings.salesChannels
+            : DEFAULT_SALES_CHANNELS.map((c) => ({ ...c })),
+          fixedCosts: Array.isArray(data.settings.fixedCosts) ? data.settings.fixedCosts : [],
+          manualShoppingList: Array.isArray(data.settings.manualShoppingList) ? data.settings.manualShoppingList : []
         };
         await dbPut('settings', merged);
       }
@@ -7592,8 +9148,13 @@
         if (state.ordersMode === 'catalog') openModelEditorModal();
         else openNewProjectModal();
       } else if (state.currentView === 'clients') openClientModal();
-      else if (state.currentView === 'stock') openStockItemModal();
-      else if (state.currentView === 'finance') openManualFinanceModal();
+      else if (state.currentView === 'stock') {
+        if (state.stockMode === 'shopping') openManualShoppingItemModal();
+        else openStockItemModal();
+      } else if (state.currentView === 'finance') {
+        if (state.financeMode === 'goals') openFixedCostModal();
+        else openManualFinanceModal();
+      }
     });
 
     // Banner de Backup
@@ -7632,11 +9193,46 @@
       state.filterStatus = chip.dataset.status;
       renderProjectsView();
     });
-    document.getElementById('projectsList').addEventListener('click', (e) => {
+    document.getElementById('deadlineAlertBanner').addEventListener('click', (e) => {
+      if (e.target.closest('[data-go-agenda]')) {
+        state.ordersMode = 'agenda';
+        renderProjectsView();
+      }
+    });
+
+    document.getElementById('projectsList').addEventListener('click', async (e) => {
+      const delivBtn = e.target.closest('[data-quick-deliver]');
+      if (delivBtn) {
+        e.stopPropagation();
+        const ord = state.projects.find((p) => p.id === delivBtn.dataset.quickDeliver);
+        if (ord) await quickMarkOrderDelivered(ord);
+        return;
+      }
+      const payBtn = e.target.closest('[data-quick-pay-order]');
+      if (payBtn) {
+        e.stopPropagation();
+        const ord = state.projects.find((p) => p.id === payBtn.dataset.quickPayOrder);
+        if (ord) openRecordPaymentModal(ord, () => renderProjectsView());
+        return;
+      }
       const card = e.target.closest('[data-open-project]');
       if (!card) return;
       state.currentDetailTab = 'timer';
       switchView('detail', card.dataset.openProject, null);
+    });
+
+    document.getElementById('agendaList').addEventListener('click', async (e) => {
+      const delivBtn = e.target.closest('[data-quick-deliver]');
+      if (delivBtn) {
+        const ord = state.projects.find((p) => p.id === delivBtn.dataset.quickDeliver);
+        if (ord) await quickMarkOrderDelivered(ord);
+        return;
+      }
+      const openEl = e.target.closest('[data-open-project]');
+      if (openEl) {
+        state.currentDetailTab = 'timer';
+        switchView('detail', openEl.dataset.openProject, null);
+      }
     });
 
     // Catálogo inline (busca e ações)
@@ -7649,6 +9245,20 @@
       if (useBtn) {
         const mod = state.models.find((m) => m.id === useBtn.dataset.catUse);
         if (mod) openUseModelModal(mod);
+        return;
+      }
+      const simBtn = e.target.closest('[data-cat-sim]');
+      if (simBtn) {
+        const mod = state.models.find((m) => m.id === simBtn.dataset.catSim);
+        if (mod) {
+          const ev = evaluateModelPricing(mod);
+          openChannelSimulatorModal({
+            title: `${mod.name} (1 un)`,
+            basePrice: ev.suggestedUnitPrice,
+            realMaterialsCost: ev.realMaterialsCost,
+            hours: ev.hours
+          });
+        }
         return;
       }
       const editBtn = e.target.closest('[data-cat-edit]');
@@ -7693,6 +9303,81 @@
     // Cronômetro & Contador (Peça selecionada)
     document.getElementById('btnTimerToggle').addEventListener('click', toggleTimer);
     document.getElementById('btnManualTime').addEventListener('click', openManualTimeModal);
+    document.getElementById('btnWakeLock').addEventListener('click', toggleWakeLock);
+    document.getElementById('btnOpenYarnCalcTimer').addEventListener('click', openYarnCalculatorModal);
+    document.getElementById('btnOpenYarnCalcMat').addEventListener('click', openYarnCalculatorModal);
+
+    document.getElementById('btnOpenChannelSim').addEventListener('click', () => {
+      const order = getCurrentProject();
+      if (!order) return;
+      const c = calculatePricing(order);
+      openChannelSimulatorModal({
+        title: order.name,
+        basePrice: c.finalPrice,
+        realMaterialsCost: c.realMaterialsCost,
+        hours: c.hours
+      });
+    });
+
+    document.getElementById('btnPrintOrderPdf').addEventListener('click', () => {
+      const order = getCurrentProject();
+      if (order) printOrderPdf(order);
+    });
+
+    // Checklist interativo na aba Receita
+    document.getElementById('btnAddChecklistItem').addEventListener('click', addChecklistItem);
+    document.getElementById('inpChecklistItem').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addChecklistItem();
+      }
+    });
+    document.getElementById('btnImportRecipeToChecklist').addEventListener('click', importRecipeLinesToChecklist);
+    document.getElementById('btnClearDoneChecklist').addEventListener('click', async () => {
+      const order = getCurrentProject();
+      const item = getCurrentItem(order);
+      if (!order || !item) return;
+      const before = (item.checklist || []).length;
+      item.checklist = (item.checklist || []).filter((s) => !s.done);
+      if (item.checklist.length === before) return showToast('Nenhuma etapa marcada para limpar.');
+      await saveProject(order, false);
+      renderChecklist(item);
+      showToast('Etapas concluídas removidas!');
+    });
+    document.getElementById('checklistItemsList').addEventListener('click', async (e) => {
+      const order = getCurrentProject();
+      const item = getCurrentItem(order);
+      if (!order || !item) return;
+      const delBtn = e.target.closest('[data-del-step]');
+      if (delBtn) {
+        item.checklist = (item.checklist || []).filter((s) => s.id !== delBtn.dataset.delStep);
+        await saveProject(order, false);
+        renderChecklist(item);
+        return;
+      }
+      const txtEl = e.target.closest('[data-chk-step-txt]');
+      if (txtEl) {
+        const st = (item.checklist || []).find((s) => s.id === txtEl.dataset.chkStepTxt);
+        if (st) {
+          st.done = !st.done;
+          await saveProject(order, false);
+          renderChecklist(item);
+        }
+      }
+    });
+    document.getElementById('checklistItemsList').addEventListener('change', async (e) => {
+      const chk = e.target.closest('[data-chk-step]');
+      if (!chk) return;
+      const order = getCurrentProject();
+      const item = getCurrentItem(order);
+      if (!order || !item) return;
+      const st = (item.checklist || []).find((s) => s.id === chk.dataset.chkStep);
+      if (st) {
+        st.done = chk.checked;
+        await saveProject(order, false);
+        renderChecklist(item);
+      }
+    });
 
     const updateCounter = async (delta, reset = false) => {
       const order = getCurrentProject();
@@ -8092,7 +9777,7 @@
     });
 
     // Pagamentos no Pedido
-    document.getElementById('btnRecordPayment').addEventListener('click', openRecordPaymentModal);
+    document.getElementById('btnRecordPayment').addEventListener('click', () => openRecordPaymentModal());
     document.getElementById('projectPaymentsList').addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-del-proj-tx]');
       if (!btn) return;
@@ -8430,6 +10115,55 @@
       }
     });
 
+    // Lista de Compras Automática (Estoque -> Compras)
+    document.getElementById('btnAddManualShopItem').addEventListener('click', openManualShoppingItemModal);
+    document.getElementById('btnCopyShoppingList').addEventListener('click', async () => {
+      const txt = buildShoppingListText();
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast('Lista de compras copiada!');
+      } catch {
+        showToast('Não foi possível copiar.');
+      }
+    });
+    document.getElementById('btnWhatsShoppingList').addEventListener('click', () => {
+      window.open(buildWhatsUrl('', buildShoppingListText()), '_blank');
+    });
+    document.getElementById('shoppingList').addEventListener('click', async (e) => {
+      const restockBtn = e.target.closest('[data-shop-restock]');
+      if (restockBtn) {
+        const stk = state.inventory.find((i) => i.id === restockBtn.dataset.shopRestock);
+        if (stk) openRestockModal(stk);
+        return;
+      }
+      const delMan = e.target.closest('[data-del-shopman]');
+      if (delMan) {
+        state.settings.manualShoppingList = (state.settings.manualShoppingList || []).filter((x) => x.id !== delMan.dataset.delShopman);
+        await dbPut('settings', state.settings);
+        renderStockView();
+        return;
+      }
+      const txtMan = e.target.closest('[data-toggle-shopman-txt]');
+      if (txtMan) {
+        const it = (state.settings.manualShoppingList || []).find((x) => x.id === txtMan.dataset.toggleShopmanTxt);
+        if (it) {
+          it.checked = !it.checked;
+          await dbPut('settings', state.settings);
+          renderStockView();
+        }
+      }
+    });
+    document.getElementById('shoppingList').addEventListener('change', async (e) => {
+      const chk = e.target.closest('[data-toggle-shopman]');
+      if (!chk) return;
+      const it = (state.settings.manualShoppingList || []).find((x) => x.id === chk.dataset.toggleShopman);
+      if (it) {
+        it.checked = chk.checked;
+        await dbPut('settings', state.settings);
+        renderStockView();
+      }
+    });
+
     // Histórico de Baixas (busca, filtros, salto para pedido, apagar log)
     document.getElementById('stockHistSearchInput').addEventListener('input', (e) => {
       state.stockHistSearch = e.target.value;
@@ -8458,7 +10192,71 @@
       }
     });
 
-    // Aba Financeiro
+    // Aba Financeiro (Sub-abas Resumo | A Receber | Metas & Fixos)
+    document.querySelectorAll('#financeModeTabs .subtab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.financeMode = btn.dataset.finmode;
+        renderFinanceView();
+      });
+    });
+
+    document.getElementById('btnPrintFinPdf').addEventListener('click', printFinanceReportPdf);
+    document.getElementById('btnExportFinCsvQuick').addEventListener('click', () => exportCsvFinance(true));
+
+    document.getElementById('receivablesFilterChips').addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-rec-filter]');
+      if (!chip) return;
+      state.receivablesFilter = chip.dataset.recFilter;
+      renderFinanceReceivablesView();
+    });
+    document.getElementById('receivablesList').addEventListener('click', (e) => {
+      const payBtn = e.target.closest('[data-rec-pay]');
+      if (payBtn) {
+        const ord = state.projects.find((p) => p.id === payBtn.dataset.recPay);
+        if (ord) openRecordPaymentModal(ord, () => renderFinanceView());
+        return;
+      }
+      const whatsBtn = e.target.closest('[data-rec-whats]');
+      if (whatsBtn) {
+        const ord = state.projects.find((p) => p.id === whatsBtn.dataset.recWhats);
+        if (ord) sendQuickChargeWhats(ord);
+        return;
+      }
+      const openBtn = e.target.closest('[data-rec-open]');
+      if (openBtn) {
+        state.currentDetailTab = 'pricing';
+        switchView('detail', openBtn.dataset.recOpen, null);
+      }
+    });
+
+    document.getElementById('btnSaveMonthlyGoal').addEventListener('click', async () => {
+      const val = Math.max(0, Number(document.getElementById('inpMonthlyGoal').value) || 0);
+      state.settings.monthlyRevenueGoal = val;
+      await dbPut('settings', state.settings);
+      await markDataChanged();
+      renderFinanceGoalsView();
+      showToast('Meta mensal salva!');
+    });
+    document.getElementById('btnAddFixedCost').addEventListener('click', () => openFixedCostModal());
+    document.getElementById('btnPostFixedCostsMonth').addEventListener('click', postFixedCostsForCurrentMonth);
+    document.getElementById('fixedCostsList').addEventListener('click', async (e) => {
+      const edBtn = e.target.closest('[data-edit-fc]');
+      if (edBtn) {
+        const fc = (state.settings.fixedCosts || []).find((x) => x.id === edBtn.dataset.editFc);
+        if (fc) openFixedCostModal(fc);
+        return;
+      }
+      const delBtn = e.target.closest('[data-del-fc]');
+      if (delBtn) {
+        if (!confirm('Remover este custo fixo mensal?')) return;
+        state.settings.fixedCosts = (state.settings.fixedCosts || []).filter((x) => x.id !== delBtn.dataset.delFc);
+        await dbPut('settings', state.settings);
+        await markDataChanged();
+        renderFinanceGoalsView();
+        showToast('Custo fixo removido.');
+      }
+    });
+
     document.getElementById('finPeriodChips').addEventListener('click', (e) => {
       const chip = e.target.closest('[data-fin-period]');
       if (!chip) return;
@@ -8521,6 +10319,7 @@
       state.settings = {
         ...state.settings,
         key: 'app_defaults',
+        atelieName: (document.getElementById('setAtelieName').value || '').trim() || 'Ateliê Crochê',
         hourlyRate: Number(document.getElementById('setHourlyRate').value) || 0,
         overheadPercent: Number(document.getElementById('setOverhead').value) || 0,
         profitMargin: Number(document.getElementById('setProfitMargin').value) || 0,
@@ -8608,8 +10407,31 @@
     document.getElementById('modalBackdrop').addEventListener('click', (e) => {
       if (e.target.id === 'modalBackdrop') closeModal();
     });
+    // Canais de Venda & Exportações CSV nos Ajustes
+    document.getElementById('channelsConfigList').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-edit-channel]');
+      if (!btn) return;
+      const ch = getSalesChannels().find((c) => c.id === btn.dataset.editChannel);
+      if (ch) openEditChannelModal(ch);
+    });
+    document.getElementById('btnResetChannels').addEventListener('click', async () => {
+      if (!confirm('Restaurar as taxas padrão dos canais de venda?')) return;
+      state.settings.salesChannels = DEFAULT_SALES_CHANNELS.map((c) => ({ ...c }));
+      await dbPut('settings', state.settings);
+      await markDataChanged();
+      renderChannelsConfigList();
+      showToast('Canais restaurados ao padrão!');
+    });
+
+    document.getElementById('btnExportCsvOrders').addEventListener('click', exportCsvOrders);
+    document.getElementById('btnExportCsvStock').addEventListener('click', exportCsvStock);
+    document.getElementById('btnExportCsvFinance').addEventListener('click', () => exportCsvFinance(false));
+
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) updateTimerDisplay();
+      if (!document.hidden) {
+        updateTimerDisplay();
+        if (state.wakeLockEnabled) acquireWakeLock(true);
+      }
     });
   }
 
@@ -8645,7 +10467,13 @@
             : [...DEFAULT_CATEGORIES],
           messageTemplates: Array.isArray(found.messageTemplates) && found.messageTemplates.length > 0
             ? found.messageTemplates
-            : DEFAULT_TEMPLATES
+            : DEFAULT_TEMPLATES,
+          salesChannels: Array.isArray(found.salesChannels) && found.salesChannels.length > 0
+            ? found.salesChannels
+            : DEFAULT_SALES_CHANNELS.map((c) => ({ ...c })),
+          fixedCosts: Array.isArray(found.fixedCosts) ? found.fixedCosts : [],
+          postedFixedMonths: found.postedFixedMonths && typeof found.postedFixedMonths === 'object' ? found.postedFixedMonths : {},
+          manualShoppingList: Array.isArray(found.manualShoppingList) ? found.manualShoppingList : []
         }
       : { ...DEFAULT_SETTINGS, productCategories: [...DEFAULT_CATEGORIES] };
 

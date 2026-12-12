@@ -986,6 +986,110 @@
       font-size: 1.15rem;
     }
 
+    .project-card-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin-bottom: 11px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .project-card-wrap .project-card {
+      margin-bottom: 0;
+      border: none;
+      box-shadow: none;
+      border-radius: 0;
+    }
+    .project-card-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 8px 12px;
+      background: var(--surface-soft);
+      border-top: 1px solid var(--border);
+      font-size: 0.78rem;
+    }
+    .deadline-banner {
+      background: #FFF8EE;
+      border: 1px solid #EBD3A7;
+      border-radius: 14px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      font-size: 0.83rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .deadline-banner.has-overdue {
+      background: var(--danger-soft);
+      border-color: #F0C2C2;
+    }
+    .progress-track {
+      height: 11px;
+      background: var(--surface-soft);
+      border-radius: 999px;
+      overflow: hidden;
+      margin: 6px 0;
+    }
+    .progress-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--sage);
+      transition: width 0.25s ease;
+    }
+    .progress-fill.amber { background: var(--amber); }
+    .progress-fill.primary { background: var(--primary); }
+    .checklist-row {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .checklist-row:last-child { border-bottom: none; }
+    .checklist-row input[type="checkbox"] {
+      width: 20px;
+      height: 20px;
+      margin: 0;
+      flex-shrink: 0;
+      accent-color: var(--sage);
+    }
+    .checklist-text {
+      flex: 1;
+      font-size: 0.88rem;
+      cursor: pointer;
+    }
+    .checklist-text.done {
+      text-decoration: line-through;
+      color: var(--text-muted);
+    }
+    .wake-active {
+      background: var(--amber-soft) !important;
+      border-color: #D99B38 !important;
+      color: #8A540E !important;
+    }
+    .sim-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.8rem;
+      margin-top: 6px;
+    }
+    .sim-table th, .sim-table td {
+      padding: 7px 6px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+    }
+    .sim-table th {
+      color: var(--text-muted);
+      font-weight: 700;
+      font-size: 0.74rem;
+    }
+    .sim-table td.num, .sim-table th.num { text-align: right; white-space: nowrap; }
+
     .empty-state {
       text-align: center;
       padding: 32px 16px;
@@ -1025,15 +1129,17 @@
     </div>
 
     <!-- ================================================================ -->
-    <!-- VIEW 1: PEDIDOS & CATÁLOGO                                       -->
+    <!-- VIEW 1: PEDIDOS, AGENDA & CATÁLOGO                               -->
     <!-- ================================================================ -->
     <section id="viewProjects">
       <div class="subtabs" id="ordersModeTabs" style="margin-bottom:12px;">
         <button class="subtab active" data-ordermode="orders">🛍️ Pedidos</button>
+        <button class="subtab" data-ordermode="agenda">📅 Agenda (<span id="agendaCountBadge">0</span>)</button>
         <button class="subtab" data-ordermode="catalog">⭐ Catálogo (<span id="catalogCountBadge">0</span>)</button>
       </div>
 
       <div id="subviewOrders">
+        <div id="deadlineAlertBanner" class="deadline-banner hidden"></div>
         <div class="kpi-grid" id="dashboardKpis"></div>
 
         <div class="search-row">
@@ -1043,6 +1149,11 @@
         <div class="chips" id="statusChips"></div>
 
         <div id="projectsList"></div>
+      </div>
+
+      <div id="subviewAgenda" class="hidden">
+        <div class="kpi-grid" id="agendaKpis"></div>
+        <div id="agendaList"></div>
       </div>
 
       <div id="subviewCatalog" class="hidden">
@@ -1079,6 +1190,10 @@
             <button id="btnTimerToggle" class="btn btn-primary" style="min-width:150px;">▶ Iniciar</button>
             <button id="btnManualTime" class="btn btn-secondary">+ Tempo manual</button>
           </div>
+          <div class="timer-actions" style="margin-top:8px;">
+            <button id="btnWakeLock" type="button" class="btn btn-secondary btn-xs">☀️ Tela acesa: OFF</button>
+            <button id="btnOpenYarnCalcTimer" type="button" class="btn btn-secondary btn-xs">🧶 Calc. Fio</button>
+          </div>
         </div>
 
         <div class="card">
@@ -1111,7 +1226,10 @@
         <div class="card">
           <div class="card-title">
             <span>Adicionar Material à Peça</span>
-            <button id="btnPickFromStock" class="btn btn-sage btn-sm">📦 Puxar do Estoque</button>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button id="btnOpenYarnCalcMat" type="button" class="btn btn-secondary btn-sm">🧶 Calc. Fio</button>
+              <button id="btnPickFromStock" class="btn btn-sage btn-sm">📦 Puxar do Estoque</button>
+            </div>
           </div>
 
           <!-- Painel de item selecionado do Estoque -->
@@ -1234,6 +1352,11 @@
           <div class="promo-highlight hidden" id="priceRealProfitHighlight"></div>
           <div class="promo-highlight hidden" id="priceDiscountHighlight"></div>
           <div class="promo-highlight hidden" id="pricePromoHighlight"></div>
+        </div>
+
+        <div style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; margin-bottom:14px;">
+          <button id="btnOpenChannelSim" type="button" class="btn btn-secondary btn-sm">🧮 Simular Canais</button>
+          <button id="btnPrintOrderPdf" type="button" class="btn btn-secondary btn-sm">📄 PDF Orç. / Recibo</button>
         </div>
 
         <div class="card" id="orderItemsSummaryCard">
@@ -1440,6 +1563,26 @@
       <!-- TAB: Receita & Fotos -->
       <div id="tab-recipe" class="hidden">
         <div id="recipeItemContext" class="item-context-banner hidden"></div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>✅ Checklist de Etapas / Carreiras</span>
+            <span class="item-sub" id="checklistProgress">0/0</span>
+          </div>
+          <div id="checklistBarWrap" class="progress-track hidden">
+            <div id="checklistBarFill" class="progress-fill" style="width:0%;"></div>
+          </div>
+          <div style="display:flex; gap:6px; margin-bottom:8px;">
+            <input id="inpChecklistItem" type="text" placeholder="Ex: Carr 1-5 base, Alça, Costurar forro..." style="flex:1;" />
+            <button id="btnAddChecklistItem" type="button" class="btn btn-primary btn-sm">+ Etapa</button>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px;">
+            <button id="btnImportRecipeToChecklist" type="button" class="btn btn-secondary btn-xs">📥 Importar linhas da receita</button>
+            <button id="btnClearDoneChecklist" type="button" class="btn btn-secondary btn-xs">Limpar marcadas</button>
+          </div>
+          <div id="checklistItemsList"></div>
+        </div>
+
         <div class="card">
           <div class="card-title">Receita &amp; Cuidados</div>
           <div class="form-group">
@@ -1496,12 +1639,13 @@
     </section>
 
     <!-- ================================================================ -->
-    <!-- VIEW 4: ESTOQUE (PRODUTOS PEPS + HISTÓRICO DE BAIXAS)            -->
+    <!-- VIEW 4: ESTOQUE (PRODUTOS PEPS + LISTA COMPRAS + HISTÓRICO)      -->
     <!-- ================================================================ -->
     <section id="viewStock" class="hidden">
       <div class="subtabs" id="stockModeTabs" style="margin-bottom:12px;">
         <button class="subtab active" data-stockmode="products">📦 Produtos</button>
-        <button class="subtab" data-stockmode="history">📉 Histórico de Baixas (<span id="stockMovCountBadge">0</span>)</button>
+        <button class="subtab" data-stockmode="shopping">🛒 Compras (<span id="shoppingCountBadge">0</span>)</button>
+        <button class="subtab" data-stockmode="history">📉 Baixas (<span id="stockMovCountBadge">0</span>)</button>
       </div>
 
       <div id="subviewStockProducts">
@@ -1514,6 +1658,18 @@
         <div class="chips" id="stockFilterChips"></div>
 
         <div id="stockList"></div>
+      </div>
+
+      <div id="subviewStockShopping" class="hidden">
+        <div class="kpi-grid" id="shoppingKpis"></div>
+
+        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px;">
+          <button id="btnCopyShoppingList" type="button" class="btn btn-secondary btn-sm" style="flex:1;">📋 Copiar Lista</button>
+          <button id="btnWhatsShoppingList" type="button" class="btn btn-sage btn-sm" style="flex:1;">💬 WhatsApp</button>
+          <button id="btnAddManualShopItem" type="button" class="btn btn-primary btn-sm">+ Manual</button>
+        </div>
+
+        <div id="shoppingList"></div>
       </div>
 
       <div id="subviewStockHistory" class="hidden">
@@ -1530,54 +1686,99 @@
     </section>
 
     <!-- ================================================================ -->
-    <!-- VIEW 5: FINANCEIRO & DASHBOARDS                                  -->
+    <!-- VIEW 5: FINANCEIRO, CONTAS A RECEBER & METAS                     -->
     <!-- ================================================================ -->
     <section id="viewFinance" class="hidden">
-      <div class="card" style="padding:12px;">
-        <div class="chips" id="finPeriodChips" style="margin-bottom:8px;"></div>
-        <div id="finDateControls" class="form-grid" style="margin-top:4px;"></div>
+      <div class="subtabs" id="financeModeTabs" style="margin-bottom:12px;">
+        <button class="subtab active" data-finmode="summary">📊 Resumo</button>
+        <button class="subtab" data-finmode="receivables">🧾 A Receber (<span id="receivablesCountBadge">0</span>)</button>
+        <button class="subtab" data-finmode="goals">🎯 Metas &amp; Fixos</button>
       </div>
 
-      <div class="card">
-        <div class="card-title">
-          <span>Fluxo de Caixa no Período</span>
-          <span class="item-sub" id="finRangeLabel"></span>
+      <div id="subviewFinSummary">
+        <div class="card" style="padding:12px;">
+          <div class="chips" id="finPeriodChips" style="margin-bottom:8px;"></div>
+          <div id="finDateControls" class="form-grid" style="margin-top:4px;"></div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">
+            <button id="btnPrintFinPdf" type="button" class="btn btn-secondary btn-xs" style="flex:1;">📄 Relatório PDF</button>
+            <button id="btnExportFinCsvQuick" type="button" class="btn btn-secondary btn-xs" style="flex:1;">📊 Exportar CSV</button>
+          </div>
         </div>
-        <div class="kpi-grid-2" id="finCashflowKpis" style="margin-bottom:0;"></div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Fluxo de Caixa no Período</span>
+            <span class="item-sub" id="finRangeLabel"></span>
+          </div>
+          <div class="kpi-grid-2" id="finCashflowKpis" style="margin-bottom:0;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Resultado &amp; Lucro Real das Vendas</span>
+            <span class="item-sub" id="finAccrualNote"></span>
+          </div>
+          <div class="kpi-grid-2" id="finProfitKpis" style="margin-bottom:0;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span id="finChartTitle">Evolução Mensal</span>
+          </div>
+          <div class="chart-legend">
+            <span><span class="legend-dot" style="background:var(--sage);"></span>Vendas</span>
+            <span><span class="legend-dot" style="background:var(--primary);"></span>Compras Estoque</span>
+            <span><span class="legend-dot" style="background:var(--amber);"></span>Despesas</span>
+          </div>
+          <div class="chart-wrap" id="finMonthlyChart"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Gastos por Categoria no Período</div>
+          <div id="finCategoryBars"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Extrato de Movimentações</span>
+            <span class="item-sub" id="finTxCount">0 registros</span>
+          </div>
+          <div class="chips" id="finTypeChips"></div>
+          <div id="finTxList"></div>
+        </div>
       </div>
 
-      <div class="card">
-        <div class="card-title">
-          <span>Resultado &amp; Lucro Real das Vendas</span>
-          <span class="item-sub" id="finAccrualNote"></span>
-        </div>
-        <div class="kpi-grid-2" id="finProfitKpis" style="margin-bottom:0;"></div>
+      <div id="subviewFinReceivables" class="hidden">
+        <div class="kpi-grid" id="receivablesKpis"></div>
+        <div class="chips" id="receivablesFilterChips"></div>
+        <div id="receivablesList"></div>
       </div>
 
-      <div class="card">
-        <div class="card-title">
-          <span id="finChartTitle">Evolução Mensal</span>
+      <div id="subviewFinGoals" class="hidden">
+        <div class="card">
+          <div class="card-title">
+            <span>🎯 Meta Mensal &amp; Ponto de Equilíbrio</span>
+            <span class="item-sub" id="goalsMonthLabel"></span>
+          </div>
+          <div style="display:flex; gap:8px; margin-bottom:10px;">
+            <input id="inpMonthlyGoal" type="number" step="50" min="0" placeholder="Ex: 2000.00" style="flex:1;" />
+            <button id="btnSaveMonthlyGoal" type="button" class="btn btn-primary btn-sm">Salvar Meta</button>
+          </div>
+          <div class="kpi-grid-2" id="goalsKpis" style="margin-bottom:10px;"></div>
+          <div id="goalsProgressBox"></div>
         </div>
-        <div class="chart-legend">
-          <span><span class="legend-dot" style="background:var(--sage);"></span>Vendas</span>
-          <span><span class="legend-dot" style="background:var(--primary);"></span>Compras Estoque</span>
-          <span><span class="legend-dot" style="background:var(--amber);"></span>Despesas</span>
-        </div>
-        <div class="chart-wrap" id="finMonthlyChart"></div>
-      </div>
 
-      <div class="card">
-        <div class="card-title">Gastos por Categoria no Período</div>
-        <div id="finCategoryBars"></div>
-      </div>
-
-      <div class="card">
-        <div class="card-title">
-          <span>Extrato de Movimentações</span>
-          <span class="item-sub" id="finTxCount">0 registros</span>
+        <div class="card">
+          <div class="card-title">
+            <span>📌 Custos Fixos Recorrentes do Mês</span>
+            <button id="btnAddFixedCost" type="button" class="btn btn-primary btn-xs">+ Custo Fixo</button>
+          </div>
+          <p class="item-sub" style="margin-top:0;">
+            Cadastre despesas fixas mensais (MEI, internet, energia, embalagens fixas...). Elas calculam seu ponto de equilíbrio e podem ser lançadas no extrato em 1 toque.
+          </p>
+          <div id="fixedCostsList"></div>
+          <button id="btnPostFixedCostsMonth" type="button" class="btn btn-sage btn-block" style="margin-top:10px;">📥 Lançar custos fixos deste mês no Extrato</button>
         </div>
-        <div class="chips" id="finTypeChips"></div>
-        <div id="finTxList"></div>
       </div>
     </section>
 
@@ -1588,6 +1789,10 @@
       <div class="card">
         <div class="card-title">Padrões do Ateliê &amp; Pix</div>
         <div class="form-grid">
+          <div class="form-group full">
+            <label for="setAtelieName">Nome do Ateliê (usado nos PDFs de Orçamento e Recibo)</label>
+            <input id="setAtelieName" type="text" placeholder="Ex: Areté Crochê" />
+          </div>
           <div class="form-group">
             <label for="setHourlyRate">Valor hora padrão (R$)</label>
             <input id="setHourlyRate" type="number" step="0.5" min="0" />
@@ -1647,6 +1852,31 @@
         <div id="templatesList"></div>
       </div>
 
+      <!-- Canais de Venda (Simulador de Preços) -->
+      <div class="card">
+        <div class="card-title">
+          <span>🧮 Canais de Venda (Simulador)</span>
+          <button id="btnResetChannels" type="button" class="btn btn-secondary btn-xs">Restaurar padrão</button>
+        </div>
+        <p class="item-sub" style="margin-top:0;">
+          Personalize as taxas (%) ou descontos de cada canal usados no <strong>Simulador de Canais</strong>.
+        </p>
+        <div id="channelsConfigList"></div>
+      </div>
+
+      <!-- Exportação de Planilhas (CSV) -->
+      <div class="card">
+        <div class="card-title">📊 Exportar Planilhas (CSV / Excel)</div>
+        <p class="item-sub" style="margin-top:0;">
+          Baixe seus dados em formato <code>.csv</code> compatível com Excel e Google Sheets (100% offline).
+        </p>
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          <button id="btnExportCsvOrders" type="button" class="btn btn-secondary btn-block">🛍️ Exportar Pedidos (.csv)</button>
+          <button id="btnExportCsvStock" type="button" class="btn btn-secondary btn-block">📦 Exportar Estoque (.csv)</button>
+          <button id="btnExportCsvFinance" type="button" class="btn btn-secondary btn-block">💰 Exportar Extrato Financeiro (.csv)</button>
+        </div>
+      </div>
+
       <!-- Backup & Proteção Offline -->
       <div class="card">
         <div class="card-title">Backup &amp; Segurança Offline</div>
@@ -1703,6 +1933,6 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./app.js?v=3.9"></script>
+  <script src="./app.js?v=4.0"></script>
 </body>
 </html>
