@@ -1533,7 +1533,7 @@
           <div class="promo-highlight hidden" id="pricePromoHighlight"></div>
         </div>
 
-        <div style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:7px; margin-bottom:14px;">
+        <div id="pricingActionsGrid" style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:7px; margin-bottom:14px;">
           <button id="btnOpenChannelSim" type="button" class="btn btn-secondary btn-sm" style="padding:8px 6px;">🧮 Canais</button>
           <button id="btnPrintOrderPdf" type="button" class="btn btn-secondary btn-sm" style="padding:8px 6px;">📄 PDF A4</button>
           <button id="btnPrintReceipt58" type="button" class="btn btn-sage btn-sm" style="padding:8px 6px;">🧾 Recibo 58mm</button>
@@ -1570,11 +1570,11 @@
               <label for="inpOverhead">Custos fixos (%)</label>
               <input id="inpOverhead" type="number" step="1" min="0" />
             </div>
-            <div class="form-group">
+            <div class="form-group" id="grpInpProfitMargin">
               <label for="inpProfitMargin">Margem de lucro (%)</label>
               <input id="inpProfitMargin" type="number" step="1" min="0" />
             </div>
-            <div class="form-group">
+            <div class="form-group" id="grpInpSalesFee">
               <label for="inpSalesFee">Taxa cartão / loja (%)</label>
               <input id="inpSalesFee" type="number" step="0.1" min="0" max="90" placeholder="0%" />
             </div>
@@ -1986,6 +1986,15 @@
             <label for="setAtelieContact">WhatsApp / Instagram do Ateliê (cabeçalho do Recibo 58mm e Catálogo)</label>
             <input id="setAtelieContact" type="text" placeholder="Ex: @aretecroche · (51) 99999-9999" />
           </div>
+          <div class="form-group full">
+            <label>Logo do Ateliê (aparece no topo do Catálogo PDF)</label>
+            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+              <div id="setLogoPreview" class="project-thumb" style="width:64px;height:64px;background:#fff;padding:4px;font-size:1.4rem;">🏷️</div>
+              <label for="setLogoFile" class="btn btn-secondary btn-sm" style="margin:0;">🖼️ Escolher logo</label>
+              <input id="setLogoFile" type="file" accept="image/*" class="hidden" />
+              <button id="btnRemoveSetLogo" type="button" class="btn btn-danger btn-xs hidden">Remover</button>
+            </div>
+          </div>
           <div class="form-group">
             <label for="setHourlyRate">Valor hora padrão (R$)</label>
             <input id="setHourlyRate" type="number" step="0.5" min="0" />
@@ -1994,11 +2003,11 @@
             <label for="setOverhead">Custos fixos padrão (%)</label>
             <input id="setOverhead" type="number" step="1" min="0" />
           </div>
-          <div class="form-group">
+          <div class="form-group" id="grpSetProfitMargin">
             <label for="setProfitMargin">Margem de lucro padrão (%)</label>
             <input id="setProfitMargin" type="number" step="1" min="0" />
           </div>
-          <div class="form-group">
+          <div class="form-group" id="grpSetSalesFee">
             <label for="setSalesFee">Taxa cartão / loja padrão (%)</label>
             <input id="setSalesFee" type="number" step="0.1" min="0" max="90" placeholder="0" />
           </div>
@@ -2051,10 +2060,19 @@
           <span>🧮 Canais de Venda (Simulador)</span>
           <button id="btnResetChannels" type="button" class="btn btn-secondary btn-xs">Restaurar padrão</button>
         </div>
-        <p class="item-sub" style="margin-top:0;">
-          Personalize as taxas (%) ou descontos de cada canal usados no <strong>Simulador de Canais</strong>.
+        <label class="checkbox-row" style="margin-top:0;">
+          <input id="chkEnableSalesChannels" type="checkbox" />
+          <span>Ativar simulador de canais e taxa de cartão / loja</span>
+        </label>
+        <p id="channelsDisabledNote" class="item-sub hidden" style="margin:0;">
+          Desativado para manter o app mais simples (ideal para quem vende direto no Pix ou dinheiro). Ative acima quando quiser simular cartão, Shopee/Elo7 ou atacado.
         </p>
-        <div id="channelsConfigList"></div>
+        <div id="channelsConfigBody">
+          <p class="item-sub" style="margin-top:0;">
+            Personalize as taxas (%) ou descontos de cada canal usados no <strong>Simulador de Canais</strong>.
+          </p>
+          <div id="channelsConfigList"></div>
+        </div>
       </div>
 
       <!-- Exportação de Planilhas (CSV) -->
@@ -2105,7 +2123,7 @@
       <div class="card">
         <div class="card-title">
           <span>ℹ️ Sobre o Aplicativo</span>
-          <span class="status-pill blue" id="appVersionBadge">v4.1</span>
+          <span class="status-pill blue" id="appVersionBadge">v4.3</span>
         </div>
         <div id="appVersionDetails" class="item-sub" style="margin-bottom:10px;">
           Ateliê Crochê PWA · Modo 100% offline.
@@ -2147,6 +2165,6 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./app.js?v=4.1"></script>
+  <script src="./app.js?v=4.3"></script>
 </body>
 </html>

@@ -195,7 +195,7 @@
     { key: 'overdue', label: 'Prazo vencido' }
   ];
 
-  const APP_VERSION = '4.1';
+  const APP_VERSION = '4.3';
 
   const PROD_FILTERS = [
     { key: 'active', label: 'Em andamento' },
@@ -213,6 +213,7 @@
     key: 'app_defaults',
     atelieName: 'Ateliê Crochê',
     atelieContact: '',
+    atelieLogo: '',
     darkMode: false,
     hourlyRate: 25,
     overheadPercent: 10,
@@ -227,6 +228,7 @@
     fixedCosts: [],
     postedFixedMonths: {},
     manualShoppingList: [],
+    enableSalesChannels: false,
     salesChannels: DEFAULT_SALES_CHANNELS,
     productCategories: DEFAULT_CATEGORIES,
     messageTemplates: DEFAULT_TEMPLATES
@@ -280,6 +282,15 @@
     { key: 'lot_direct_deduct', label: 'Diretas nos lotes' },
     { key: 'restore_add', label: 'Estornos / Ajustes +' }
   ];
+
+  function tsToLocalISO(ts) {
+    const d = ts ? new Date(ts) : new Date();
+    if (isNaN(d.getTime())) return todayISO();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
 
   function todayISO() {
     const d = new Date();
@@ -467,6 +478,60 @@
     toastTimeout = setTimeout(() => el.classList.add('hidden'), 2700);
   }
 
+  const _lockedActions = new WeakSet();
+  async function withButtonLock(btnOrId, fn) {
+    const btn = typeof btnOrId === 'string' ? document.getElementById(btnOrId) : btnOrId;
+    if (btn && (_lockedActions.has(btn) || btn.disabled)) return;
+    if (btn) {
+      _lockedActions.add(btn);
+      btn.disabled = true;
+    }
+    try {
+      return await fn();
+    } finally {
+      if (btn) {
+        _lockedActions.delete(btn);
+        if (btn.isConnected) btn.disabled = false;
+      }
+    }
+  }
+
+  function isSalesChannelsEnabled() {
+    return Boolean(state.settings && state.settings.enableSalesChannels);
+  }
+
+  function applySalesChannelsUI(order = null) {
+    const enabled = isSalesChannelsEnabled();
+
+    // Ajustes
+    const chk = document.getElementById('chkEnableSalesChannels');
+    if (chk) chk.checked = enabled;
+    const chBody = document.getElementById('channelsConfigBody');
+    if (chBody) chBody.classList.toggle('hidden', !enabled);
+    const chNote = document.getElementById('channelsDisabledNote');
+    if (chNote) chNote.classList.toggle('hidden', enabled);
+    const btnResetCh = document.getElementById('btnResetChannels');
+    if (btnResetCh) btnResetCh.classList.toggle('hidden', !enabled);
+    const grpSetFee = document.getElementById('grpSetSalesFee');
+    if (grpSetFee) grpSetFee.classList.toggle('hidden', !enabled);
+    const grpSetProf = document.getElementById('grpSetProfitMargin');
+    if (grpSetProf) grpSetProf.classList.toggle('full', !enabled);
+
+    // Aba Preço & Envio do Pedido
+    const btnSim = document.getElementById('btnOpenChannelSim');
+    if (btnSim) btnSim.classList.toggle('hidden', !enabled);
+    const actionsGrid = document.getElementById('pricingActionsGrid');
+    if (actionsGrid) {
+      actionsGrid.style.gridTemplateColumns = enabled ? 'repeat(3, minmax(0, 1fr))' : 'repeat(2, minmax(0, 1fr))';
+    }
+    const targetOrder = order || getCurrentProject();
+    const showOrderFee = enabled || Boolean(targetOrder && Number(targetOrder.salesFeePercent) > 0);
+    const grpInpFee = document.getElementById('grpInpSalesFee');
+    if (grpInpFee) grpInpFee.classList.toggle('hidden', !showOrderFee);
+    const grpInpProf = document.getElementById('grpInpProfitMargin');
+    if (grpInpProf) grpInpProf.classList.toggle('full', !showOrderFee);
+  }
+
   function compressImage(file, maxSide = 900, quality = 0.72) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -493,6 +558,38 @@
           ctx.fillRect(0, 0, width, height);
           ctx.drawImage(img, 0, 0, width, height);
           resolve(canvas.toDataURL('image/jpeg', quality));
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function compressLogoImage(file, maxSide = 420) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Falha ao ler arquivo'));
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Imagem inválida'));
+        img.onload = () => {
+          let { width, height } = img;
+          if (width > maxSide || height > maxSide) {
+            if (width > height) {
+              height = Math.round((height * maxSide) / width);
+              width = maxSide;
+            } else {
+              width = Math.round((width * maxSide) / height);
+              height = maxSide;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, width);
+          canvas.height = Math.max(1, height);
+          const ctx = canvas.getContext('2d');
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/png'));
         };
         img.src = e.target.result;
       };
@@ -1221,6 +1318,7 @@
   }
 
   async function saveTransaction(tx, trackChange = true) {
+    tx.updatedAt = Date.now();
     await dbPut('transactions', tx);
     const idx = state.transactions.findIndex((t) => t.id === tx.id);
     if (idx >= 0) state.transactions[idx] = tx;
@@ -2085,7 +2183,7 @@
           </div>
           <div class="stock-actions">
             <button class="btn btn-sage btn-xs" data-cat-use="${escapeHtml(mod.id)}">+ Criar Pedido</button>
-            <button class="btn btn-secondary btn-xs" data-cat-sim="${escapeHtml(mod.id)}">🧮 Canais</button>
+            ${isSalesChannelsEnabled() ? `<button class="btn btn-secondary btn-xs" data-cat-sim="${escapeHtml(mod.id)}">🧮 Canais</button>` : ''}
             <button class="btn btn-secondary btn-xs" data-cat-edit="${escapeHtml(mod.id)}">✏️ Editar</button>
             <button class="btn btn-danger btn-xs" data-cat-del="${escapeHtml(mod.id)}">✕</button>
           </div>
@@ -3044,14 +3142,8 @@
     }
   }
 
-  function renderPricingTab() {
-    const order = getCurrentProject();
+  function renderBalanceDueRow(order) {
     if (!order) return;
-
-    renderReajusteBanner('priceReajusteAlert', order);
-    syncPricingDiscountInputs(order);
-    renderPricingHeroOnly();
-
     const c = calculatePricing(order);
     const linkedCli = getClientById(order.clientId);
     const cliCredit = linkedCli ? (Number(linkedCli.creditBalance) || 0) : 0;
@@ -3060,11 +3152,23 @@
       : '';
 
     const balanceEl = document.getElementById('balanceDueRow');
+    if (!balanceEl) return;
     if (c.depositPaid > 0) {
       balanceEl.innerHTML = `Recebido/Abatido: <strong style="color:var(--sage);">${formatBRL(c.depositPaid)}</strong> · Falta receber: <strong style="color:var(--primary-dark);">${formatBRL(c.balanceDue)}</strong>${creditPill}`;
     } else {
       balanceEl.innerHTML = `Nenhum pagamento registrado ainda · Falta receber: <strong>${formatBRL(c.finalPrice)}</strong>${creditPill}`;
     }
+  }
+
+  function renderPricingTab() {
+    const order = getCurrentProject();
+    if (!order) return;
+
+    applySalesChannelsUI(order);
+    renderReajusteBanner('priceReajusteAlert', order);
+    syncPricingDiscountInputs(order);
+    renderPricingHeroOnly();
+    renderBalanceDueRow(order);
 
     const payments = getProjectPayments(order.id);
     const payList = document.getElementById('projectPaymentsList');
@@ -3484,7 +3588,7 @@
       document.getElementById('rowChkCredFin').classList.toggle('hidden', e.target.value !== 'add');
     };
     document.getElementById('btnCancelCred').onclick = () => openClientDetailModal(fresh);
-    document.getElementById('btnSaveCred').onclick = async () => {
+    document.getElementById('btnSaveCred').onclick = () => withButtonLock('btnSaveCred', async () => {
       const op = document.getElementById('credOp').value;
       const val = Number(document.getElementById('credVal').value);
       const launchFin = document.getElementById('chkCredFin').checked;
@@ -3515,7 +3619,7 @@
       if (state.currentView === 'clients') renderClientsView();
       openClientDetailModal(fresh);
       showToast('Saldo atualizado!');
-    };
+    });
   }
 
   // =========================================================================
@@ -4575,14 +4679,14 @@
           <rect x="${x0 + (barW + 2) * 2}" y="${yD}" width="${barW}" height="${Math.max(1, hD)}" rx="2" fill="#B4751E">
             <title>${d.label}: Despesas ${formatBRL(d.despesa)}</title>
           </rect>
-          <text x="${cx}" y="${H - 8}" text-anchor="middle" font-size="11" fill="#6E665D">${d.label}</text>
+          <text x="${cx}" y="${H - 8}" text-anchor="middle" font-size="11" fill="var(--text-muted)">${d.label}</text>
         </g>
       `;
     }).join('');
 
     const gridLines = [0, 0.5, 1].map((frac) => {
       const y = padT + chartH * (1 - frac);
-      return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#E6DDD1" stroke-dasharray="${frac === 0 ? '0' : '3 3'}" />`;
+      return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-dasharray="${frac === 0 ? '0' : '3 3'}" />`;
     }).join('');
 
     document.getElementById('finMonthlyChart').innerHTML = `
@@ -4758,6 +4862,7 @@
       await markDataChanged();
       closeModal();
       renderChannelsConfigList();
+    applySalesChannelsUI();
       showToast('Canal atualizado!');
     };
   }
@@ -4809,6 +4914,15 @@
     if (nameEl) nameEl.value = state.settings.atelieName || 'Ateliê Crochê';
     const contactEl = document.getElementById('setAtelieContact');
     if (contactEl) contactEl.value = state.settings.atelieContact || '';
+    const logoPrev = document.getElementById('setLogoPreview');
+    const btnRemLogo = document.getElementById('btnRemoveSetLogo');
+    const savedLogo = state.settings.atelieLogo || '';
+    if (logoPrev) {
+      logoPrev.innerHTML = savedLogo
+        ? `<img src="${savedLogo}" alt="Logo" style="width:100%;height:100%;object-fit:contain;" />`
+        : '🏷️';
+    }
+    if (btnRemLogo) btnRemLogo.classList.toggle('hidden', !savedLogo);
     const chkDark = document.getElementById('chkDarkMode');
     if (chkDark) chkDark.checked = Boolean(state.settings.darkMode);
     const verBadge = document.getElementById('appVersionBadge');
@@ -4985,7 +5099,7 @@
       });
     };
 
-    document.getElementById('btnCreateProjectConfirm').onclick = async () => {
+    document.getElementById('btnCreateProjectConfirm').onclick = () => withButtonLock('btnCreateProjectConfirm', async () => {
       const name = document.getElementById('newProjName').value.trim();
       if (!name) return showToast('Informe o nome da peça.');
       const qty = Math.max(1, Math.floor(Number(document.getElementById('newProjQty').value) || 1));
@@ -5057,7 +5171,7 @@
       if (chosenMod && status !== 'Em orçamento' && getPendingStockMaterials(newOrder).length > 0) {
         openDeductPromptModal(newOrder, status);
       }
-    };
+    });
   }
 
   function openStockItemModal(editItem = null) {
@@ -5337,7 +5451,7 @@
       };
     }
 
-    document.getElementById('btnSaveStk').onclick = async () => {
+    document.getElementById('btnSaveStk').onclick = () => withButtonLock('btnSaveStk', async () => {
       const name = document.getElementById('stkName').value.trim();
       if (!name) return showToast('Informe o nome do produto.');
 
@@ -5442,7 +5556,7 @@
           ? `Produto salvo com saldo de ${formatQty(remQty, unitType)}!`
           : 'Produto salvo no estoque!');
       }
-    };
+    });
   }
 
   function openRestockModal(item) {
@@ -5583,7 +5697,7 @@
     });
     document.getElementById('btnCancelRe').onclick = closeModal;
 
-    document.getElementById('btnSaveRe').onclick = async () => {
+    document.getElementById('btnSaveRe').onclick = () => withButtonLock('btnSaveRe', async () => {
       const qty = Number(document.getElementById('reQty').value);
       const remRaw = document.getElementById('reRemaining').value.trim();
       const remQty = remRaw === '' ? qty : Number(remRaw);
@@ -5654,7 +5768,7 @@
       showToast(isPartial
         ? `Reposição registrada com saldo de ${formatQty(remQty, item.unitType)}!`
         : 'Reposição registrada!');
-    };
+    });
   }
 
   async function toggleLotFinance(item, lot) {
@@ -6286,7 +6400,7 @@
     updatePaySummary(false);
 
     document.getElementById('btnCancelPay').onclick = closeModal;
-    document.getElementById('btnConfirmPay').onclick = async () => {
+    document.getElementById('btnConfirmPay').onclick = () => withButtonLock('btnConfirmPay', async () => {
       const useCred = hasCredit && document.getElementById('chkUseClientCredit').checked;
       const creditToUse = useCred ? Number((Number(document.getElementById('payCreditAmount').value) || 0).toFixed(2)) : 0;
       const cashAmount = Number((Number(document.getElementById('payAmount').value) || 0).toFixed(2));
@@ -6360,7 +6474,7 @@
       } else {
         showToast('Pagamento registrado no Financeiro!');
       }
-    };
+    });
   }
 
   function openManualFinanceModal() {
@@ -6413,7 +6527,7 @@
     `);
 
     document.getElementById('btnCancelTx').onclick = closeModal;
-    document.getElementById('btnSaveTx').onclick = async () => {
+    document.getElementById('btnSaveTx').onclick = () => withButtonLock('btnSaveTx', async () => {
       const type = document.getElementById('txType').value;
       const amount = Number(document.getElementById('txAmount').value);
       const description = document.getElementById('txDesc').value.trim();
@@ -6439,7 +6553,7 @@
       closeModal();
       renderFinanceView();
       showToast('Lançamento salvo!');
-    };
+    });
   }
 
   function openTemplateModal(editTpl = null) {
@@ -6897,6 +7011,35 @@
     if (!order) return;
     const { silentIfNoStockChange = false } = options;
     const prevStatus = order.status;
+
+    // Se marcar como Entregue enquanto algum cronômetro deste pedido está rodando, encerra e salva a sessão
+    let autoPausedCount = 0;
+    if (newStatus === 'Entregue') {
+      const nowTs = Date.now();
+      for (const it of getOrderItems(order)) {
+        if (it.activeSessionStart) {
+          const dur = Math.max(1000, nowTs - it.activeSessionStart);
+          it.sessions = it.sessions || [];
+          it.sessions.push({
+            id: uid(),
+            startTime: it.activeSessionStart,
+            endTime: nowTs,
+            durationMs: dur,
+            note: 'Encerrada automaticamente ao entregar'
+          });
+          it.activeSessionStart = null;
+          autoPausedCount++;
+        }
+      }
+      if (autoPausedCount > 0) {
+        updateTimerDisplay();
+        if (state.currentView === 'detail' && state.currentProjectId === order.id) {
+          renderOrderItemsBar(order);
+          const curIt = getCurrentItem(order);
+          if (curIt) renderSessionsList(curIt);
+        }
+      }
+    }
 
     order.status = newStatus;
     const specSel = document.getElementById('specStatus');
@@ -8159,6 +8302,17 @@
           <input id="catEdNotes" type="text" value="${escapeHtml(working.notes || '')}" placeholder="Ex: Dia dos Namorados, Natal..." />
         </div>
         <div class="form-group full">
+          <label>Foto de capa do modelo (aparece no Catálogo e no PDF Clientes)</label>
+          <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+            <div id="catEdPhotoPreview" class="project-thumb" style="width:58px;height:58px;font-size:1.3rem;">
+              ${working.images && working.images.length > 0 ? `<img src="${working.images[0].dataUrl}" alt="${escapeHtml(working.name)}" />` : '📷'}
+            </div>
+            <label for="catEdPhotoFile" class="btn btn-secondary btn-sm" style="margin:0;">Escolher foto</label>
+            <input id="catEdPhotoFile" type="file" accept="image/*" class="hidden" />
+            <button id="btnRemoveCatEdPhoto" type="button" class="btn btn-danger btn-xs ${working.images && working.images.length > 0 ? '' : 'hidden'}">Remover</button>
+          </div>
+        </div>
+        <div class="form-group full">
           <label for="catEdRecipe">Receita / Passo a passo (opcional)</label>
           <textarea id="catEdRecipe" style="min-height:68px;">${escapeHtml(working.recipeText || '')}</textarea>
         </div>
@@ -8329,6 +8483,32 @@
       refreshCatMats();
     };
 
+    document.getElementById('catEdPhotoFile').onchange = async (e) => {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        showToast('Comprimindo foto...');
+        const dataUrl = await compressImage(file, 900, 0.72);
+        working.images = Array.isArray(working.images) ? working.images : [];
+        if (working.images.length > 0) {
+          working.images[0] = { ...working.images[0], dataUrl, label: working.images[0].label || 'Capa' };
+        } else {
+          working.images.push({ id: uid(), label: 'Capa', dataUrl });
+        }
+        document.getElementById('catEdPhotoPreview').innerHTML = `<img src="${dataUrl}" alt="Foto do modelo" />`;
+        document.getElementById('btnRemoveCatEdPhoto').classList.remove('hidden');
+      } catch {
+        showToast('Não foi possível carregar a foto.');
+      }
+    };
+
+    document.getElementById('btnRemoveCatEdPhoto').onclick = () => {
+      working.images = [];
+      document.getElementById('catEdPhotoPreview').innerHTML = '📷';
+      document.getElementById('btnRemoveCatEdPhoto').classList.add('hidden');
+    };
+
     document.getElementById('btnCancelCatEd').onclick = closeModal;
     document.getElementById('btnSaveCatEd').onclick = async () => {
       const name = document.getElementById('catEdName').value.trim();
@@ -8417,7 +8597,7 @@
       openClientModal(null, (created) => openUseModelModal(model, created.id));
     };
 
-    document.getElementById('btnConfirmUseMod').onclick = async () => {
+    document.getElementById('btnConfirmUseMod').onclick = () => withButtonLock('btnConfirmUseMod', async () => {
       const name = document.getElementById('useModName').value.trim();
       if (!name) return showToast('Informe o título do pedido.');
       const qty = Math.max(1, Math.floor(Number(document.getElementById('useModQty').value) || 1));
@@ -8460,7 +8640,7 @@
       if (status !== 'Em orçamento' && getPendingStockMaterials(newOrder).length > 0) {
         openDeductPromptModal(newOrder, status);
       }
-    };
+    });
   }
 
   function openAddItemToOrderModal(order, defaultTab = 'catalog') {
@@ -9107,7 +9287,7 @@
     doc.write(htmlDoc);
     doc.close();
 
-    setTimeout(() => {
+    const triggerPrint = () => {
       try {
         iframe.contentWindow.focus();
         iframe.contentWindow.print();
@@ -9115,7 +9295,29 @@
         console.error(err);
         showToast('Não foi possível abrir a janela de impressão/PDF.');
       }
-    }, 250);
+    };
+
+    const imgs = Array.from(doc.images || []);
+    if (imgs.length === 0) {
+      setTimeout(triggerPrint, 180);
+      return;
+    }
+
+    let printed = false;
+    const done = () => {
+      if (printed) return;
+      printed = true;
+      setTimeout(triggerPrint, 80);
+    };
+    const imgPromises = imgs.map((img) => {
+      if (img.complete) return Promise.resolve();
+      return new Promise((res) => {
+        img.onload = res;
+        img.onerror = res;
+      });
+    });
+    Promise.all(imgPromises).then(done);
+    setTimeout(done, 1500);
   }
 
   function printOrderPdf(order) {
@@ -9379,7 +9581,7 @@
   }
 
   // =========================================================================
-  // 17D. RECIBO TÉRMICO 58mm (PDF / IMPRESSORA TÉRMICA) & CATÁLOGO PDF CLIENTES
+  // 17D. RECIBO TÉRMICO 58mm & CATÁLOGO PDF COM LOGO + ENVIO DIRETO WHATSAPP
   // =========================================================================
   function getOrderShortCode(order) {
     const raw = String((order && order.id) || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
@@ -9401,10 +9603,12 @@
       day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
     });
     const code = getOrderShortCode(order);
+    const isPaidOff = c.balanceDue <= 0.04;
+    const shouldShowPix = !isPaidOff && Boolean(pixKey);
     const isQuote = order.status === 'Em orçamento';
     const docTitle = isQuote
       ? 'ORCAMENTO'
-      : (c.balanceDue <= 0.04 ? 'RECIBO - QUITADO' : 'RECIBO DE PEDIDO');
+      : (isPaidOff ? 'RECIBO - QUITADO' : 'RECIBO DE PEDIDO');
     const sep = '--------------------------------';
 
     const lines = [
@@ -9413,8 +9617,7 @@
       sep,
       `${docTitle}  #${code}`,
       `Emissao: ${nowStr}`,
-      `Status:  ${order.status || 'Em producao'}`,
-      ...(order.dueDate ? [`Entrega: ${formatDateBR(order.dueDate)}`] : []),
+      ...(opts.includeDueDate && order.dueDate ? [`Entrega: ${formatDateBR(order.dueDate)}`] : []),
       sep,
       `Cliente: ${cliName}`,
       ...(cliPhone ? [`Whats:   ${cliPhone}`] : []),
@@ -9443,7 +9646,7 @@
     if (c.depositPaid > 0.01) {
       lines.push(`Pago/Abatido: ${formatBRL(c.depositPaid)}`);
     }
-    if (c.balanceDue > 0.04) {
+    if (!isPaidOff) {
       lines.push(`SALDO PAGAR:  ${formatBRL(c.balanceDue)}`);
     } else if (c.finalPrice > 0.01) {
       lines.push('SITUACAO:     QUITADO');
@@ -9457,7 +9660,7 @@
       });
     }
 
-    if (opts.includePix && pixKey) {
+    if (shouldShowPix) {
       lines.push(sep);
       lines.push(`PIX: ${pixKey}`);
     }
@@ -9490,10 +9693,12 @@
       day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
     });
     const code = getOrderShortCode(order);
+    const isPaidOff = c.balanceDue <= 0.04;
+    const shouldShowPix = !isPaidOff && Boolean(pixKey);
     const isQuote = order.status === 'Em orçamento';
     const docTitle = isQuote
       ? 'ORÇAMENTO'
-      : (c.balanceDue <= 0.04 ? 'RECIBO DE VENDA' : 'RECIBO DE PEDIDO');
+      : (isPaidOff ? 'RECIBO DE VENDA' : 'RECIBO DE PEDIDO');
 
     const itemsHtml = c.itemsBreakdown.map(({ item, calc }) => {
       const specs = [
@@ -9571,8 +9776,7 @@
 
         <div class="row sm"><span>Pedido:</span><strong>#${escapeHtml(code)}</strong></div>
         <div class="row sm"><span>Emissão:</span><span>${escapeHtml(nowStr)}</span></div>
-        <div class="row sm"><span>Status:</span><span>${escapeHtml(order.status || 'Em produção')}</span></div>
-        ${order.dueDate ? `<div class="row sm"><span>Entrega:</span><strong>${formatDateBR(order.dueDate)}</strong></div>` : ''}
+        ${opts.includeDueDate && order.dueDate ? `<div class="row sm"><span>Entrega:</span><strong>${formatDateBR(order.dueDate)}</strong></div>` : ''}
 
         <div class="sep"></div>
 
@@ -9592,14 +9796,14 @@
         ` : ''}
         <div class="row grand"><span>TOTAL</span><span>${formatBRL(c.finalPrice)}</span></div>
         ${c.depositPaid > 0.01 ? `<div class="row sm"><span>Pago / Abatido</span><span>${formatBRL(c.depositPaid)}</span></div>` : ''}
-        ${c.balanceDue > 0.04
+        ${!isPaidOff
           ? `<div class="row" style="font-weight:900;font-size:12px;margin-top:2px;"><span>A PAGAR</span><span>${formatBRL(c.balanceDue)}</span></div>`
           : (c.finalPrice > 0.01 ? '<div class="status-box">*** PEDIDO QUITADO ***</div>' : '')
         }
 
         ${paymentsHtml}
 
-        ${opts.includePix && pixKey ? `
+        ${shouldShowPix ? `
           <div class="sep"></div>
           <div class="center sm"><strong>CHAVE PIX</strong><br />${escapeHtml(pixKey)}</div>
         ` : ''}
@@ -9624,9 +9828,12 @@
 
   function openReceipt58Modal(order) {
     if (!order) return;
+    const c = calculatePricing(order);
     const linked = getClientById(order.clientId);
     const hasAddr = Boolean(linked && linked.address && linked.address.trim());
+    const hasDueDate = Boolean(order.dueDate && order.dueDate.trim());
     const hasPix = Boolean(state.settings.pixKey && state.settings.pixKey.trim());
+    const isPaidOff = c.balanceDue <= 0.04;
     const hasPays = getProjectPayments(order.id).length > 0;
 
     openModal(`
@@ -9636,6 +9843,12 @@
       </p>
 
       <div style="background:var(--surface-soft); border-radius:12px; padding:9px 11px; margin-bottom:10px;">
+        ${hasDueDate ? `
+          <label class="checkbox-row" style="margin:3px 0;">
+            <input id="chkRec58DueDate" type="checkbox" />
+            <span>Incluir data de entrega (${formatDateBR(order.dueDate)})</span>
+          </label>
+        ` : ''}
         ${hasAddr ? `
           <label class="checkbox-row" style="margin:3px 0;">
             <input id="chkRec58Addr" type="checkbox" checked />
@@ -9648,16 +9861,17 @@
             <span>Detalhar pagamentos recebidos</span>
           </label>
         ` : ''}
-        ${hasPix ? `
-          <label class="checkbox-row" style="margin:3px 0;">
-            <input id="chkRec58Pix" type="checkbox" checked />
-            <span>Incluir Chave Pix</span>
-          </label>
-        ` : ''}
         <label class="checkbox-row" style="margin:3px 0;">
           <input id="chkRec58Care" type="checkbox" checked />
           <span>Incluir instruções de cuidados</span>
         </label>
+        ${hasPix ? `
+          <div class="item-sub" style="margin-top:6px; padding-top:6px; border-top:1px dashed var(--border);">
+            ${isPaidOff
+              ? '✅ Pedido quitado — chave Pix ocultada automaticamente.'
+              : '💳 Saldo em aberto — chave Pix incluída automaticamente.'}
+          </div>
+        ` : ''}
       </div>
 
       <div id="rec58PreviewBox" class="receipt58-preview"></div>
@@ -9670,9 +9884,9 @@
     `);
 
     const getOpts = () => ({
+      includeDueDate: Boolean(document.getElementById('chkRec58DueDate') && document.getElementById('chkRec58DueDate').checked),
       includeAddress: Boolean(document.getElementById('chkRec58Addr') && document.getElementById('chkRec58Addr').checked),
       includePayments: Boolean(document.getElementById('chkRec58Pays') && document.getElementById('chkRec58Pays').checked),
-      includePix: Boolean(document.getElementById('chkRec58Pix') && document.getElementById('chkRec58Pix').checked),
       includeCare: Boolean(document.getElementById('chkRec58Care') && document.getElementById('chkRec58Care').checked)
     });
 
@@ -9680,7 +9894,7 @@
       document.getElementById('rec58PreviewBox').textContent = buildReceipt58PlainText(order, getOpts());
     };
 
-    ['chkRec58Addr', 'chkRec58Pays', 'chkRec58Pix', 'chkRec58Care'].forEach((id) => {
+    ['chkRec58DueDate', 'chkRec58Addr', 'chkRec58Pays', 'chkRec58Care'].forEach((id) => {
       const el = document.getElementById(id);
       if (el) el.onchange = refreshPreview;
     });
@@ -9701,18 +9915,467 @@
     document.getElementById('btnCloseRec58').onclick = closeModal;
   }
 
+  // -------------------------------------------------------------------------
+  // Gerador PDF 1.4 100% Offline em JS Puro (para compartilhar direto no Whats)
+  // -------------------------------------------------------------------------
+  const PDF_WINANSI_EXTRA = {
+    0x20AC: 0x80, 0x201A: 0x82, 0x0192: 0x83, 0x201E: 0x84, 0x2026: 0x85,
+    0x2020: 0x86, 0x2021: 0x87, 0x02C6: 0x88, 0x2030: 0x89, 0x0160: 0x8A,
+    0x2039: 0x8B, 0x0152: 0x8C, 0x017D: 0x8E, 0x2018: 0x91, 0x2019: 0x92,
+    0x201C: 0x93, 0x201D: 0x94, 0x2022: 0x95, 0x2013: 0x96, 0x2014: 0x97,
+    0x02DC: 0x98, 0x2122: 0x99, 0x0161: 0x9A, 0x203A: 0x9B, 0x0153: 0x9C,
+    0x017E: 0x9E, 0x0178: 0x9F
+  };
+
+  function sanitizePdfText(str) {
+    let out = '';
+    for (const ch of String(str ?? '')) {
+      const cp = ch.codePointAt(0);
+      if ((cp >= 0x20 && cp <= 0x7E) || (cp >= 0xA0 && cp <= 0xFF) || PDF_WINANSI_EXTRA[cp]) {
+        out += ch;
+      }
+    }
+    return out.replace(/\s+/g, ' ').trim();
+  }
+
+  function pdfHexString(str) {
+    let hex = '';
+    for (const ch of String(str ?? '')) {
+      const cp = ch.codePointAt(0);
+      let byte = null;
+      if ((cp >= 0x20 && cp <= 0x7E) || (cp >= 0xA0 && cp <= 0xFF)) byte = cp;
+      else if (PDF_WINANSI_EXTRA[cp]) byte = PDF_WINANSI_EXTRA[cp];
+      if (byte !== null) hex += byte.toString(16).toUpperCase().padStart(2, '0');
+    }
+    return `<${hex}>`;
+  }
+
+  function dataUrlToUint8Array(dataUrl) {
+    const idx = String(dataUrl || '').indexOf(',');
+    if (idx < 0) return null;
+    const bin = atob(dataUrl.slice(idx + 1));
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return arr;
+  }
+
+  function prepareJpegForPdf(dataUrl, { squareSize = 0, maxSide = 320, bg = '#FFFFFF', quality = 0.88 } = {}) {
+    return new Promise((resolve) => {
+      if (!dataUrl) return resolve(null);
+      const img = new Image();
+      img.onerror = () => resolve(null);
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          const ctx = canvas.getContext('2d');
+          if (squareSize > 0) {
+            canvas.width = squareSize;
+            canvas.height = squareSize;
+            ctx.fillStyle = bg;
+            ctx.fillRect(0, 0, squareSize, squareSize);
+            const side = Math.min(img.width, img.height);
+            const sx = (img.width - side) / 2;
+            const sy = (img.height - side) / 2;
+            ctx.drawImage(img, sx, sy, side, side, 0, 0, squareSize, squareSize);
+          } else {
+            let w = img.width;
+            let h = img.height;
+            if (w > maxSide || h > maxSide) {
+              if (w >= h) {
+                h = Math.max(1, Math.round((h * maxSide) / w));
+                w = maxSide;
+              } else {
+                w = Math.max(1, Math.round((w * maxSide) / h));
+                h = maxSide;
+              }
+            }
+            canvas.width = w;
+            canvas.height = h;
+            ctx.fillStyle = bg;
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+          }
+          const jpgUrl = canvas.toDataURL('image/jpeg', quality);
+          const bytes = dataUrlToUint8Array(jpgUrl);
+          if (!bytes || bytes.length < 10) return resolve(null);
+          resolve({ bytes, width: canvas.width, height: canvas.height });
+        } catch {
+          resolve(null);
+        }
+      };
+      img.src = dataUrl;
+    });
+  }
+
+  function concatUint8Arrays(arrays) {
+    const total = arrays.reduce((s, a) => s + a.length, 0);
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const a of arrays) {
+      out.set(a, offset);
+      offset += a.length;
+    }
+    return out;
+  }
+
+  async function generateClientCatalogPdfBlob({ title, sub, models, showPhotos, showPix }) {
+    const encoder = new TextEncoder();
+    const enc = (str) => encoder.encode(str);
+    const atelieName = sanitizePdfText(state.settings.atelieName || 'Ateliê Crochê') || 'Atelie Croche';
+    const contact = sanitizePdfText(state.settings.atelieContact || '');
+    const pix = sanitizePdfText(state.settings.pixKey || '');
+    const cleanTitle = sanitizePdfText(title) || `Catálogo — ${atelieName}`;
+    const cleanSub = sanitizePdfText(sub || '');
+
+    // Medidor de largura de texto (Helvetica) via Canvas 2D
+    const mCanvas = document.createElement('canvas');
+    const mCtx = mCanvas.getContext('2d');
+    const measurePt = (txt, sizePt, bold = false) => {
+      mCtx.font = `${bold ? 'bold ' : ''}100px Helvetica, Arial, sans-serif`;
+      return (mCtx.measureText(txt).width / 100) * sizePt * 1.02;
+    };
+    const wrapLines = (rawText, maxWidthPt, sizePt, bold = false, maxLines = 2) => {
+      const clean = sanitizePdfText(rawText);
+      if (!clean) return [];
+      const words = clean.split(' ');
+      const lines = [];
+      let cur = '';
+      for (const word of words) {
+        const test = cur ? `${cur} ${word}` : word;
+        if (measurePt(test, sizePt, bold) <= maxWidthPt) {
+          cur = test;
+        } else {
+          if (cur) lines.push(cur);
+          cur = word;
+          if (lines.length >= maxLines) break;
+        }
+      }
+      if (cur && lines.length < maxLines) lines.push(cur);
+      if (lines.length === maxLines && words.join(' ').length > lines.join(' ').length) {
+        let last = lines[maxLines - 1];
+        while (last.length > 3 && measurePt(`${last}...`, sizePt, bold) > maxWidthPt) {
+          last = last.slice(0, -1).trim();
+        }
+        lines[maxLines - 1] = `${last}...`;
+      }
+      return lines;
+    };
+
+    // Prepara Logo e Fotos dos modelos em paralelo
+    const logoJpg = state.settings.atelieLogo
+      ? await prepareJpegForPdf(state.settings.atelieLogo, { maxSide: 360, bg: '#FFFFFF', quality: 0.92 })
+      : null;
+
+    const preparedModels = await Promise.all(models.map(async (mod) => {
+      const ev = evaluateModelPricing(mod);
+      const coverUrl = showPhotos && mod.images && mod.images.length > 0 ? mod.images[0].dataUrl : null;
+      const photoJpg = coverUrl
+        ? await prepareJpegForPdf(coverUrl, { squareSize: 220, bg: '#FAF7F2', quality: 0.84 })
+        : null;
+      return { mod, ev, photoJpg };
+    }));
+
+    // Objetos PDF (1-indexed)
+    const objects = [];
+    const addObj = (bytes) => {
+      objects.push(bytes);
+      return objects.length;
+    };
+    addObj(new Uint8Array(0)); // 1: Catalog
+    addObj(new Uint8Array(0)); // 2: Pages
+    addObj(enc('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>')); // 3: /F1
+    addObj(enc('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>')); // 4: /F2
+
+    const addJpegObj = (jpg) => {
+      if (!jpg) return null;
+      const hdr = enc(`<< /Type /XObject /Subtype /Image /Width ${jpg.width} /Height ${jpg.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.bytes.length} >>\nstream\n`);
+      return addObj(concatUint8Arrays([hdr, jpg.bytes, enc('\nendstream')]));
+    };
+
+    const logoObjId = addJpegObj(logoJpg);
+    preparedModels.forEach((pm) => {
+      pm.photoObjId = addJpegObj(pm.photoJpg);
+    });
+
+    // Layout A4 (595.28 x 841.89 pt)
+    const PW = 595.28;
+    const PH = 841.89;
+    const marginX = 36;
+    const contentW = PW - marginX * 2;
+    const colGap = 12;
+    const cardW = (contentW - colGap) / 2;
+    const cardH = 86;
+    const rowGap = 10;
+    const footerTopY = 54;
+
+    // Calcula altura do cabeçalho da página 1
+    let logoDrawW = 0;
+    let logoDrawH = 0;
+    if (logoJpg) {
+      const maxLW = 150;
+      const maxLH = 62;
+      const scale = Math.min(maxLW / logoJpg.width, maxLH / logoJpg.height, 1);
+      logoDrawW = logoJpg.width * scale;
+      logoDrawH = logoJpg.height * scale;
+    }
+
+    const pagesStreams = []; // { cmds: [], xobjIds: Set }
+    let curPage = null;
+    let cursorY = 0;
+
+    const startPage = (isFirst) => {
+      const page = { cmds: [], xobjIds: new Set() };
+      pagesStreams.push(page);
+      curPage = page;
+
+      let y = PH - 34;
+      if (isFirst) {
+        if (logoObjId && logoDrawH > 0) {
+          const lx = (PW - logoDrawW) / 2;
+          const ly = y - logoDrawH;
+          page.xobjIds.add(logoObjId);
+          page.cmds.push(`q ${logoDrawW.toFixed(2)} 0 0 ${logoDrawH.toFixed(2)} ${lx.toFixed(2)} ${ly.toFixed(2)} cm /Im${logoObjId} Do Q`);
+          y = ly - 18;
+        } else {
+          y -= 14;
+        }
+
+        const tLines = wrapLines(cleanTitle, contentW, 18, true, 2);
+        tLines.forEach((ln) => {
+          const tw = measurePt(ln, 18, true);
+          page.cmds.push(`0.651 0.337 0.243 rg BT /F2 18 Tf ${((PW - tw) / 2).toFixed(2)} ${y.toFixed(2)} Td ${pdfHexString(ln)} Tj ET`);
+          y -= 21;
+        });
+
+        if (cleanSub) {
+          const sLines = wrapLines(cleanSub, contentW - 20, 9.5, false, 2);
+          sLines.forEach((ln) => {
+            const sw = measurePt(ln, 9.5, false);
+            page.cmds.push(`0.431 0.400 0.365 rg BT /F1 9.5 Tf ${((PW - sw) / 2).toFixed(2)} ${y.toFixed(2)} Td ${pdfHexString(ln)} Tj ET`);
+            y -= 13;
+          });
+        }
+
+        if (contact) {
+          const cw = measurePt(contact, 9.5, true);
+          page.cmds.push(`0.176 0.165 0.149 rg BT /F2 9.5 Tf ${((PW - cw) / 2).toFixed(2)} ${y.toFixed(2)} Td ${pdfHexString(contact)} Tj ET`);
+          y -= 13;
+        }
+
+        y -= 2;
+        page.cmds.push(`0.761 0.427 0.325 RG 1.5 w ${marginX} ${y.toFixed(2)} m ${(PW - marginX).toFixed(2)} ${y.toFixed(2)} l S`);
+        cursorY = y - 16;
+      } else {
+        const contTitle = `${cleanTitle} (continuacao)`;
+        const tw = measurePt(contTitle, 11, true);
+        page.cmds.push(`0.651 0.337 0.243 rg BT /F2 11 Tf ${((PW - tw) / 2).toFixed(2)} ${y.toFixed(2)} Td ${pdfHexString(contTitle)} Tj ET`);
+        y -= 10;
+        page.cmds.push(`0.902 0.867 0.820 RG 1 w ${marginX} ${y.toFixed(2)} m ${(PW - marginX).toFixed(2)} ${y.toFixed(2)} l S`);
+        cursorY = y - 16;
+      }
+    };
+
+    startPage(true);
+
+    // Desenha os modelos em grade de 2 colunas
+    for (let i = 0; i < preparedModels.length; i += 2) {
+      if (cursorY - cardH < footerTopY) {
+        startPage(false);
+      }
+
+      const rowPair = [preparedModels[i], preparedModels[i + 1]].filter(Boolean);
+      const cardBottomY = cursorY - cardH;
+
+      rowPair.forEach((pm, colIdx) => {
+        const x = marginX + colIdx * (cardW + colGap);
+        // Fundo e borda do card
+        curPage.cmds.push(
+          `0.980 0.969 0.949 rg 0.902 0.867 0.820 RG 0.8 w ${x.toFixed(2)} ${cardBottomY.toFixed(2)} ${cardW.toFixed(2)} ${cardH.toFixed(2)} re B`
+        );
+
+        let textX = x + 12;
+        let textW = cardW - 24;
+
+        if (showPhotos) {
+          const imgSize = 68;
+          const imgX = x + 9;
+          const imgY = cardBottomY + (cardH - imgSize) / 2;
+          if (pm.photoObjId) {
+            curPage.xobjIds.add(pm.photoObjId);
+            curPage.cmds.push(`q ${imgSize} 0 0 ${imgSize} ${imgX.toFixed(2)} ${imgY.toFixed(2)} cm /Im${pm.photoObjId} Do Q`);
+            curPage.cmds.push(`0.902 0.867 0.820 RG 0.5 w ${imgX.toFixed(2)} ${imgY.toFixed(2)} ${imgSize} ${imgSize} re S`);
+          } else {
+            curPage.cmds.push(`0.953 0.929 0.894 rg 0.902 0.867 0.820 RG 0.6 w ${imgX.toFixed(2)} ${imgY.toFixed(2)} ${imgSize} ${imgSize} re B`);
+            const phTxt = 'Croche';
+            const phW = measurePt(phTxt, 8.5, false);
+            curPage.cmds.push(`0.651 0.337 0.243 rg BT /F1 8.5 Tf ${(imgX + (imgSize - phW) / 2).toFixed(2)} ${(imgY + imgSize / 2 - 3).toFixed(2)} Td ${pdfHexString(phTxt)} Tj ET`);
+          }
+          textX = imgX + imgSize + 9;
+          textW = x + cardW - textX - 9;
+        }
+
+        // Nome do modelo (até 2 linhas)
+        let ty = cardBottomY + cardH - 18;
+        const nameLines = wrapLines(pm.mod.name || 'Peça', textW, 10.8, true, 2);
+        nameLines.forEach((ln) => {
+          curPage.cmds.push(`0.176 0.165 0.149 rg BT /F2 10.8 Tf ${textX.toFixed(2)} ${ty.toFixed(2)} Td ${pdfHexString(ln)} Tj ET`);
+          ty -= 12.5;
+        });
+
+        // Dimensões e notas
+        const infoParts = [];
+        if (pm.mod.dimensions) infoParts.push(`Tam: ${pm.mod.dimensions}`);
+        if (pm.mod.notes) infoParts.push(pm.mod.notes);
+        if (infoParts.length > 0) {
+          const maxInfoLines = nameLines.length === 1 ? 2 : 1;
+          const infoLines = wrapLines(infoParts.join(' · '), textW, 8.2, false, maxInfoLines);
+          infoLines.forEach((ln) => {
+            curPage.cmds.push(`0.431 0.400 0.365 rg BT /F1 8.2 Tf ${textX.toFixed(2)} ${ty.toFixed(2)} Td ${pdfHexString(ln)} Tj ET`);
+            ty -= 10.2;
+          });
+        }
+
+        // Preço de venda destacado no rodapé do card
+        const priceTxt = sanitizePdfText(formatBRL(pm.ev.suggestedUnitPrice));
+        const priceY = cardBottomY + 12;
+        curPage.cmds.push(`0.239 0.357 0.290 rg BT /F2 12.5 Tf ${textX.toFixed(2)} ${priceY.toFixed(2)} Td ${pdfHexString(priceTxt)} Tj ET`);
+      });
+
+      cursorY = cardBottomY - rowGap;
+    }
+
+    // Adiciona rodapé em todas as páginas e cria objetos de página
+    const totalPages = pagesStreams.length;
+    const pageIds = [];
+    const dateStr = formatDateBR(todayISO());
+
+    pagesStreams.forEach((pg, idx) => {
+      pg.cmds.push(`0.902 0.867 0.820 RG 0.8 w ${marginX} 44 m ${(PW - marginX).toFixed(2)} 44 l S`);
+      if (showPix && pix) {
+        const pixLine = `Chave Pix: ${pix}`;
+        const pw = measurePt(pixLine, 8.8, true);
+        pg.cmds.push(`0.176 0.165 0.149 rg BT /F2 8.8 Tf ${((PW - pw) / 2).toFixed(2)} 31 Td ${pdfHexString(pixLine)} Tj ET`);
+      }
+      const footLine = `${atelieName} · Atualizado em ${dateStr}${totalPages > 1 ? ` · Pagina ${idx + 1}/${totalPages}` : ''}`;
+      const fw = measurePt(footLine, 8.2, false);
+      pg.cmds.push(`0.431 0.400 0.365 rg BT /F1 8.2 Tf ${((PW - fw) / 2).toFixed(2)} ${showPix && pix ? 19 : 26} Td ${pdfHexString(footLine)} Tj ET`);
+
+      const streamBytes = enc(pg.cmds.join('\n'));
+      const contentId = addObj(concatUint8Arrays([
+        enc(`<< /Length ${streamBytes.length} >>\nstream\n`),
+        streamBytes,
+        enc('\nendstream')
+      ]));
+
+      const xobjEntries = Array.from(pg.xobjIds).map((id) => `/Im${id} ${id} 0 R`).join(' ');
+      const resXobj = xobjEntries ? ` /XObject << ${xobjEntries} >>` : '';
+      const pageId = addObj(enc(
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW.toFixed(2)} ${PH.toFixed(2)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>${resXobj} >> /Contents ${contentId} 0 R >>`
+      ));
+      pageIds.push(pageId);
+    });
+
+    objects[0] = enc('<< /Type /Catalog /Pages 2 0 R >>');
+    objects[1] = enc(`<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pageIds.length} >>`);
+
+    // Monta binário final PDF com tabela xref exata
+    const pdfHeader = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2D, 0x31, 0x2E, 0x34, 0x0A, 0x25, 0xE2, 0xE3, 0xCF, 0xD3, 0x0A]);
+    const chunks = [pdfHeader];
+    let bytePos = pdfHeader.length;
+    const offsets = [0];
+
+    for (let idx = 0; idx < objects.length; idx++) {
+      offsets.push(bytePos);
+      const objHead = enc(`${idx + 1} 0 obj\n`);
+      const objFoot = enc('\nendobj\n');
+      chunks.push(objHead, objects[idx], objFoot);
+      bytePos += objHead.length + objects[idx].length + objFoot.length;
+    }
+
+    const xrefPos = bytePos;
+    let xrefStr = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+    for (let i = 1; i < offsets.length; i++) {
+      xrefStr += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+    }
+    xrefStr += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+    chunks.push(enc(xrefStr));
+
+    return new Blob(chunks, { type: 'application/pdf' });
+  }
+
+  function buildCatalogPdfFilename() {
+    const slug = slugStatus(state.settings.atelieName || 'atelie-croche') || 'atelie-croche';
+    return `catalogo-${slug}-${todayISO()}.pdf`;
+  }
+
+  function triggerBlobDownload(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+
+  async function shareClientCatalogPdf(opts) {
+    try {
+      showToast('Gerando PDF do catálogo...');
+      const pdfBlob = await generateClientCatalogPdfBlob(opts);
+      const filename = buildCatalogPdfFilename();
+      const pdfFile = new File([pdfBlob], filename, { type: 'application/pdf' });
+
+      if (navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
+        await navigator.share({
+          files: [pdfFile],
+          title: opts.title,
+          text: `Confira o catálogo atualizado de ${state.settings.atelieName || 'Ateliê Crochê'}! 🧶✨`
+        });
+        showToast('Catálogo PDF compartilhado!');
+        return;
+      }
+
+      // Fallback para computadores sem compartilhamento nativo de arquivo
+      triggerBlobDownload(pdfBlob, filename);
+      showToast('PDF baixado! No celular este botão envia direto no WhatsApp.');
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      console.error(err);
+      showToast('Erro ao compartilhar PDF. Tente baixar o arquivo.');
+    }
+  }
+
+  async function downloadClientCatalogPdf(opts) {
+    try {
+      showToast('Gerando PDF do catálogo...');
+      const pdfBlob = await generateClientCatalogPdfBlob(opts);
+      triggerBlobDownload(pdfBlob, buildCatalogPdfFilename());
+      showToast('Catálogo PDF salvo no aparelho!');
+    } catch (err) {
+      console.error(err);
+      showToast('Erro ao gerar o PDF.');
+    }
+  }
+
   function openCatalogPdfModal() {
     if (state.models.length === 0) {
       return showToast('Cadastre pelo menos 1 modelo no Catálogo antes de gerar o PDF.');
     }
     const sorted = [...state.models].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
     const atelieName = (state.settings.atelieName || 'Ateliê Crochê').trim();
+    const hasLogo = Boolean(state.settings.atelieLogo);
 
     openModal(`
       <h3 style="margin:0 0 6px;">📄 PDF do Catálogo para Clientes</h3>
-      <p class="item-sub" style="margin:0 0 12px;">
-        Gera uma tabela elegante só com foto, nome, medidas e preço de venda — sem exibir seus custos ou lucro.
+      <p class="item-sub" style="margin:0 0 10px;">
+        Gera um catálogo elegante só com foto, nome, medidas e preço de venda — sem exibir seus custos ou lucro.
       </p>
+      <div class="item-sub" style="background:var(--surface-soft); border-radius:10px; padding:8px 10px; margin-bottom:10px;">
+        ${hasLogo
+          ? '🏷️ <strong>Logo do ateliê ativo</strong> — aparecerá centralizado no topo do catálogo.'
+          : '💡 Dica: você pode adicionar seu logo na aba <strong>Ajustes</strong> para sair no topo do catálogo.'}
+      </div>
       <div class="form-grid">
         <div class="form-group full">
           <label for="catPdfTitle">Título do Catálogo</label>
@@ -9736,7 +10399,7 @@
       ` : ''}
 
       <div class="item-title" style="margin:8px 0 4px; font-size:0.86rem;">Modelos incluídos (${sorted.length}):</div>
-      <div style="max-height:28vh; overflow-y:auto; border:1px solid var(--border); border-radius:10px; padding:6px 10px; margin-bottom:12px;">
+      <div style="max-height:26vh; overflow-y:auto; border:1px solid var(--border); border-radius:10px; padding:6px 10px; margin-bottom:12px;">
         ${sorted.map((m) => {
           const ev = evaluateModelPricing(m);
           return `
@@ -9748,25 +10411,50 @@
         }).join('')}
       </div>
 
+      <button id="btnShareCatPdfWhats" type="button" class="btn btn-sage btn-block" style="margin-bottom:8px;">📤 Compartilhar PDF no WhatsApp</button>
       <div style="display:flex; gap:8px;">
-        <button id="btnCancelCatPdf" type="button" class="btn btn-secondary" style="flex:1;">Cancelar</button>
-        <button id="btnGenCatPdf" type="button" class="btn btn-sage" style="flex:1;">🖨️ Gerar PDF</button>
+        <button id="btnDownloadCatPdf" type="button" class="btn btn-secondary" style="flex:1;">⬇ Baixar PDF</button>
+        <button id="btnGenCatPdf" type="button" class="btn btn-secondary" style="flex:1;">🖨️ Imprimir</button>
       </div>
+      <button id="btnCancelCatPdf" type="button" class="btn btn-secondary btn-block" style="margin-top:8px;">Fechar</button>
     `);
 
-    document.getElementById('btnCancelCatPdf').onclick = closeModal;
-    document.getElementById('btnGenCatPdf').onclick = () => {
+    const collectCatOpts = () => {
       const selectedIds = new Set(
         Array.from(document.querySelectorAll('.chk-catpdf-mod:checked')).map((el) => el.value)
       );
       const chosen = sorted.filter((m) => selectedIds.has(m.id));
-      if (chosen.length === 0) return showToast('Selecione pelo menos 1 modelo.');
-      const title = document.getElementById('catPdfTitle').value.trim() || `Catálogo — ${atelieName}`;
-      const sub = document.getElementById('catPdfSub').value.trim();
-      const showPhotos = document.getElementById('chkCatPdfPhotos').checked;
-      const showPix = Boolean(document.getElementById('chkCatPdfPix') && document.getElementById('chkCatPdfPix').checked);
+      if (chosen.length === 0) {
+        showToast('Selecione pelo menos 1 modelo.');
+        return null;
+      }
+      return {
+        title: document.getElementById('catPdfTitle').value.trim() || `Catálogo — ${atelieName}`,
+        sub: document.getElementById('catPdfSub').value.trim(),
+        models: chosen,
+        showPhotos: document.getElementById('chkCatPdfPhotos').checked,
+        showPix: Boolean(document.getElementById('chkCatPdfPix') && document.getElementById('chkCatPdfPix').checked)
+      };
+    };
+
+    document.getElementById('btnCancelCatPdf').onclick = closeModal;
+    document.getElementById('btnShareCatPdfWhats').onclick = async () => {
+      const opts = collectCatOpts();
+      if (!opts) return;
       closeModal();
-      printClientCatalogPdf({ title, sub, models: chosen, showPhotos, showPix });
+      await shareClientCatalogPdf(opts);
+    };
+    document.getElementById('btnDownloadCatPdf').onclick = async () => {
+      const opts = collectCatOpts();
+      if (!opts) return;
+      closeModal();
+      await downloadClientCatalogPdf(opts);
+    };
+    document.getElementById('btnGenCatPdf').onclick = () => {
+      const opts = collectCatOpts();
+      if (!opts) return;
+      closeModal();
+      printClientCatalogPdf(opts);
     };
   }
 
@@ -9774,6 +10462,7 @@
     const atelieName = (state.settings.atelieName || 'Ateliê Crochê').trim();
     const contact = (state.settings.atelieContact || '').trim();
     const pix = (state.settings.pixKey || '').trim();
+    const logo = state.settings.atelieLogo || '';
 
     const cardsHtml = models.map((mod) => {
       const ev = evaluateModelPricing(mod);
@@ -9797,6 +10486,7 @@
       <style>
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #2D2A26; padding: 24px; max-width: 780px; margin: 0 auto; }
         .hdr { text-align:center; border-bottom: 2px solid #C26D53; padding-bottom: 14px; margin-bottom: 18px; }
+        .hdr-logo { max-height: 76px; max-width: 190px; object-fit: contain; display: block; margin: 0 auto 8px; }
         .hdr h1 { margin: 0; font-size: 24px; color: #A6563E; }
         .hdr p { margin: 5px 0 0; font-size: 13px; color: #6E665D; }
         .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
@@ -9811,7 +10501,8 @@
       </style>
     </head><body>
       <div class="hdr">
-        <h1>🧶 ${escapeHtml(title)}</h1>
+        ${logo ? `<img class="hdr-logo" src="${logo}" alt="Logo ${escapeHtml(atelieName)}" />` : ''}
+        <h1>${logo ? '' : '🧶 '}${escapeHtml(title)}</h1>
         ${sub ? `<p>${escapeHtml(sub)}</p>` : ''}
         ${contact ? `<p><strong>${escapeHtml(contact)}</strong></p>` : ''}
       </div>
@@ -9865,7 +10556,7 @@
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
     await markBackupDone();
     showToast('Backup baixado com sucesso!');
   }
@@ -9930,15 +10621,22 @@
         throw new Error('Arquivo de backup inválido.');
       }
 
-      const invList = Array.isArray(data.inventory)
-        ? data.inventory
-        : (Array.isArray(data.yarns) ? data.yarns.map(convertV1YarnToInventory) : []);
-      const txList = Array.isArray(data.transactions) ? data.transactions : [];
-      const cliList = Array.isArray(data.clients) ? data.clients : [];
-      const modList = Array.isArray(data.models) ? data.models : [];
-      const movList = Array.isArray(data.stockMovements) ? data.stockMovements : [];
+      const normalizeRecords = (arr) => (Array.isArray(arr) ? arr : [])
+        .filter((x) => x && typeof x === 'object')
+        .map((x) => (x.id ? x : { ...x, id: uid() }));
 
-      if (!confirm(`Restaurar ${data.projects.length} pedido(s), ${modList.length} modelo(s), ${cliList.length} cliente(s), ${invList.length} item(ns) no estoque e ${txList.length} lançamento(s)? Isso substituirá os dados atuais deste aparelho.`)) {
+      const projList = normalizeRecords(data.projects).map((p) => ensureOrderSchema(p));
+      const invList = normalizeRecords(
+        Array.isArray(data.inventory)
+          ? data.inventory
+          : (Array.isArray(data.yarns) ? data.yarns.map(convertV1YarnToInventory) : [])
+      );
+      const txList = normalizeRecords(data.transactions);
+      const cliList = normalizeRecords(data.clients);
+      const modList = normalizeRecords(data.models);
+      const movList = normalizeRecords(data.stockMovements);
+
+      if (!confirm(`Restaurar ${projList.length} pedido(s), ${modList.length} modelo(s), ${cliList.length} cliente(s), ${invList.length} item(ns) no estoque e ${txList.length} lançamento(s)? Isso substituirá os dados atuais deste aparelho.`)) {
         return;
       }
 
@@ -9949,7 +10647,7 @@
       await dbClear('transactions');
       await dbClear('stock_movements');
 
-      for (const proj of data.projects) await dbPut('projects', ensureOrderSchema(proj));
+      for (const proj of projList) await dbPut('projects', proj);
       for (const mod of modList) await dbPut('models', mod);
       for (const cli of cliList) await dbPut('clients', cli);
       for (const inv of invList) await dbPut('inventory', inv);
@@ -9978,6 +10676,8 @@
       }
 
       await loadAllData();
+      applyThemeUI(state.settings.darkMode);
+      applySalesChannelsUI();
       switchView('projects');
       showToast('Backup restaurado com sucesso!');
     } catch (err) {
@@ -10347,7 +11047,7 @@
       renderSelectedStockBox();
     });
     document.getElementById('selStockUseQty').addEventListener('input', updateStockUsePreview);
-    document.getElementById('btnConfirmStockMat').addEventListener('click', confirmStockMaterialToProject);
+    document.getElementById('btnConfirmStockMat').addEventListener('click', () => withButtonLock('btnConfirmStockMat', confirmStockMaterialToProject));
 
     document.getElementById('matMode').addEventListener('change', () => {
       const mode = document.getElementById('matMode').value;
@@ -10362,7 +11062,7 @@
       document.getElementById(id).addEventListener('change', updateManualFinHint);
     });
 
-    document.getElementById('btnAddManualMaterial').addEventListener('click', addManualMaterialToProject);
+    document.getElementById('btnAddManualMaterial').addEventListener('click', () => withButtonLock('btnAddManualMaterial', addManualMaterialToProject));
 
     document.getElementById('pendingDeductBanner').addEventListener('click', async (e) => {
       const order = getCurrentProject();
@@ -10582,10 +11282,7 @@
       await saveProject(order, false);
       syncPricingDiscountInputs(order, 'discount');
       renderPricingHeroOnly();
-      const c = calculatePricing(order);
-      document.getElementById('balanceDueRow').innerHTML = c.depositPaid > 0
-        ? `Recebido: <strong style="color:var(--sage);">${formatBRL(c.depositPaid)}</strong> · Falta receber: <strong style="color:var(--primary-dark);">${formatBRL(c.balanceDue)}</strong>`
-        : `Nenhum pagamento registrado ainda · Falta receber: ${formatBRL(c.finalPrice)}`;
+      renderBalanceDueRow(order);
       refreshQuotePreview();
     });
 
@@ -10607,10 +11304,7 @@
       await saveProject(order, false);
       syncPricingDiscountInputs(order, 'override');
       renderPricingHeroOnly();
-      const c = calculatePricing(order);
-      document.getElementById('balanceDueRow').innerHTML = c.depositPaid > 0
-        ? `Recebido: <strong style="color:var(--sage);">${formatBRL(c.depositPaid)}</strong> · Falta receber: <strong style="color:var(--primary-dark);">${formatBRL(c.balanceDue)}</strong>`
-        : `Nenhum pagamento registrado ainda · Falta receber: ${formatBRL(c.finalPrice)}`;
+      renderBalanceDueRow(order);
       refreshQuotePreview();
     });
 
@@ -10658,6 +11352,7 @@
         if (['hourlyRate', 'overheadPercent', 'profitMargin', 'salesFeePercent'].includes(prop)) {
           syncPricingDiscountInputs(order);
           renderPricingHeroOnly();
+          renderBalanceDueRow(order);
           refreshQuotePreview();
         }
       });
@@ -11164,7 +11859,7 @@
       showToast('Meta mensal salva!');
     });
     document.getElementById('btnAddFixedCost').addEventListener('click', () => openFixedCostModal());
-    document.getElementById('btnPostFixedCostsMonth').addEventListener('click', postFixedCostsForCurrentMonth);
+    document.getElementById('btnPostFixedCostsMonth').addEventListener('click', () => withButtonLock('btnPostFixedCostsMonth', postFixedCostsForCurrentMonth));
     document.getElementById('fixedCostsList').addEventListener('click', async (e) => {
       const edBtn = e.target.closest('[data-edit-fc]');
       if (edBtn) {
@@ -11212,39 +11907,78 @@
       const btn = e.target.closest('[data-del-tx]');
       if (!btn) return;
       const tx = state.transactions.find((t) => t.id === btn.dataset.delTx);
-      const isCredit = Boolean(tx && tx.type === 'credito_usado');
+      if (!tx) return;
+      const isCredit = tx.type === 'credito_usado';
+      const isAdvance = isAdvanceTx(tx) && Boolean(tx.clientId);
+      const advCli = isAdvance ? getClientById(tx.clientId) : null;
+
+      const executeDeleteTx = async (deductAdvanceFromClient = false) => {
+        await dbDelete('transactions', tx.id);
+        state.transactions = state.transactions.filter((t) => t.id !== tx.id);
+
+        if (isCredit && tx.clientId) {
+          const cli = getClientById(tx.clientId);
+          if (cli) {
+            cli.creditBalance = Number(((Number(cli.creditBalance) || 0) + (Number(tx.amount) || 0)).toFixed(2));
+            await saveClient(cli, false);
+          }
+        }
+
+        if (deductAdvanceFromClient && advCli) {
+          const curCred = Number(advCli.creditBalance) || 0;
+          advCli.creditBalance = Math.max(0, Number((curCred - (Number(tx.amount) || 0)).toFixed(2)));
+          await saveClient(advCli, false);
+        }
+
+        if (tx.projectId) {
+          const proj = state.projects.find((p) => p.id === tx.projectId);
+          if (proj) {
+            if (tx.materialId) {
+              for (const it of getOrderItems(proj)) {
+                const mat = (it.materials || []).find((m) => m.id === tx.materialId || m.financeTxId === tx.id);
+                if (mat) mat.financeTxId = '';
+              }
+            }
+            proj.depositPaid = getProjectPaidTotal(proj);
+            await saveProject(proj, false);
+          }
+        }
+        await markDataChanged();
+        renderFinanceView();
+        if (isCredit) showToast('Abatimento excluído e crédito devolvido à cliente!');
+        else if (deductAdvanceFromClient && advCli) showToast('Adiantamento excluído e saldo da cliente ajustado!');
+        else showToast('Lançamento excluído.');
+      };
+
+      if (isAdvance && advCli && (Number(advCli.creditBalance) || 0) > 0.009) {
+        openModal(`
+          <h3 style="margin:0 0 8px;">Excluir Adiantamento de ${escapeHtml(advCli.name)}?</h3>
+          <p class="item-sub" style="margin:0 0 12px;">
+            Este lançamento de <strong>${formatBRL(tx.amount)}</strong> adicionou crédito na ficha de <strong>${escapeHtml(advCli.name)}</strong> (saldo atual: <strong>${formatBRL(advCli.creditBalance)}</strong>).
+          </p>
+          <label class="checkbox-row">
+            <input id="chkDelAdvDeductCli" type="checkbox" checked />
+            <span>Também descontar ${formatBRL(tx.amount)} do saldo de crédito da cliente</span>
+          </label>
+          <div style="display:flex; gap:8px; margin-top:12px;">
+            <button id="btnCancelDelAdv" type="button" class="btn btn-secondary" style="flex:1;">Cancelar</button>
+            <button id="btnConfirmDelAdv" type="button" class="btn btn-danger" style="flex:1;">Excluir</button>
+          </div>
+        `);
+        document.getElementById('btnCancelDelAdv').onclick = closeModal;
+        document.getElementById('btnConfirmDelAdv').onclick = () => withButtonLock('btnConfirmDelAdv', async () => {
+          const deduct = document.getElementById('chkDelAdvDeductCli').checked;
+          closeModal();
+          await executeDeleteTx(deduct);
+        });
+        return;
+      }
+
       const msg = isCredit
         ? 'Excluir este abatimento e devolver o crédito para a ficha da cliente?'
         : 'Excluir este lançamento financeiro?';
       if (!confirm(msg)) return;
-
-      await dbDelete('transactions', btn.dataset.delTx);
-      state.transactions = state.transactions.filter((t) => t.id !== btn.dataset.delTx);
-
-      if (isCredit && tx.clientId) {
-        const cli = getClientById(tx.clientId);
-        if (cli) {
-          cli.creditBalance = Number(((Number(cli.creditBalance) || 0) + (Number(tx.amount) || 0)).toFixed(2));
-          await saveClient(cli, false);
-        }
-      }
-
-      if (tx && tx.projectId) {
-        const proj = state.projects.find((p) => p.id === tx.projectId);
-        if (proj) {
-          if (tx.materialId) {
-            for (const it of getOrderItems(proj)) {
-              const mat = (it.materials || []).find((m) => m.id === tx.materialId || m.financeTxId === tx.id);
-              if (mat) mat.financeTxId = '';
-            }
-          }
-          proj.depositPaid = getProjectPaidTotal(proj);
-          await saveProject(proj, false);
-        }
-      }
-      await markDataChanged();
-      renderFinanceView();
-      showToast(isCredit ? 'Abatimento excluído e crédito devolvido à cliente!' : 'Lançamento excluído.');
+      await executeDeleteTx(false);
     });
 
     // Ajustes, Categorias Personalizadas, Modelos & Backup
@@ -11342,6 +12076,16 @@
       if (e.target.id === 'modalBackdrop') closeModal();
     });
     // Canais de Venda & Exportações CSV nos Ajustes
+    document.getElementById('chkEnableSalesChannels').addEventListener('change', async (e) => {
+      state.settings.enableSalesChannels = Boolean(e.target.checked);
+      await dbPut('settings', state.settings);
+      await markDataChanged();
+      applySalesChannelsUI();
+      showToast(state.settings.enableSalesChannels
+        ? 'Canais de Venda ativados!'
+        : 'Canais de Venda desativados (modo direto Pix/Dinheiro).');
+    });
+
     document.getElementById('channelsConfigList').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-edit-channel]');
       if (!btn) return;
@@ -11360,6 +12104,30 @@
     document.getElementById('btnExportCsvOrders').addEventListener('click', exportCsvOrders);
     document.getElementById('btnExportCsvStock').addEventListener('click', exportCsvStock);
     document.getElementById('btnExportCsvFinance').addEventListener('click', () => exportCsvFinance(false));
+    document.getElementById('setLogoFile').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      try {
+        const dataUrl = await compressLogoImage(file, 420);
+        state.settings.atelieLogo = dataUrl;
+        await dbPut('settings', state.settings);
+        await markDataChanged();
+        renderSettingsView();
+        showToast('Logo do ateliê salvo!');
+      } catch {
+        showToast('Não foi possível ler a imagem do logo.');
+      }
+      e.target.value = '';
+    });
+
+    document.getElementById('btnRemoveSetLogo').addEventListener('click', async () => {
+      state.settings.atelieLogo = '';
+      await dbPut('settings', state.settings);
+      await markDataChanged();
+      renderSettingsView();
+      showToast('Logo removido.');
+    });
+
     document.getElementById('chkDarkMode').addEventListener('change', (e) => setDarkMode(e.target.checked));
     document.getElementById('btnForceUpdateApp').addEventListener('click', forceUpdateApp);
 
@@ -11367,6 +12135,15 @@
       if (!document.hidden) {
         updateTimerDisplay();
         if (state.wakeLockEnabled) acquireWakeLock(true);
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        const backdrop = document.getElementById('modalBackdrop');
+        if (backdrop && !backdrop.classList.contains('hidden')) {
+          closeModal();
+        }
       }
     });
   }
@@ -11430,7 +12207,7 @@
           const tx = {
             id: uid(),
             type: 'venda',
-            date: p.createdAt ? new Date(p.createdAt).toISOString().slice(0, 10) : todayISO(),
+            date: p.createdAt ? tsToLocalISO(p.createdAt) : todayISO(),
             amount: legacyPaid,
             description: `Sinal migrado — ${p.name}`,
             category: 'Venda / Encomenda',
@@ -11465,7 +12242,7 @@
               const lot = stk ? (stk.lots || []).find((l) => l.id === alloc.lotId) : null;
               await recordStockMovement({
                 type: 'piece_deduct',
-                date: order.updatedAt ? new Date(order.updatedAt).toISOString().slice(0, 10) : todayISO(),
+                date: order.updatedAt ? tsToLocalISO(order.updatedAt) : todayISO(),
                 createdAt: order.updatedAt || order.createdAt || Date.now(),
                 stockItemId: mat.stockItemId,
                 stockItemName: stk ? (stk.colorLot ? `${stk.name} (${stk.colorLot})` : stk.name) : mat.name,
@@ -11503,6 +12280,7 @@
 
     try {
       applyThemeUI(state.settings.darkMode);
+      applySalesChannelsUI();
       bindEvents();
       switchView('projects');
       updateTimerDisplay();
