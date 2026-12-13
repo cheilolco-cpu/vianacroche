@@ -195,9 +195,25 @@
     { key: 'overdue', label: 'Prazo vencido' }
   ];
 
+  const APP_VERSION = '4.1';
+
+  const PROD_FILTERS = [
+    { key: 'active', label: 'Em andamento' },
+    { key: 'with_budget', label: '+ Orçamentos' },
+    { key: 'ready', label: 'Pronta entrega' }
+  ];
+
+  const RANKING_SORTS = [
+    { key: 'profit', label: 'Maior Lucro' },
+    { key: 'units', label: 'Mais Vendidas' },
+    { key: 'hourly', label: 'Melhor R$/hora' }
+  ];
+
   const DEFAULT_SETTINGS = {
     key: 'app_defaults',
     atelieName: 'Ateliê Crochê',
+    atelieContact: '',
+    darkMode: false,
     hourlyRate: 25,
     overheadPercent: 10,
     profitMargin: 30,
@@ -311,6 +327,12 @@
     finTxFilter: 'all',
     financeMode: 'summary',   // 'summary' | 'receivables' | 'goals'
     receivablesFilter: 'all',
+    agendaView: 'list',       // 'list' | 'calendar'
+    calYear: new Date().getFullYear(),
+    calMonth: new Date().getMonth(), // 0-11
+    calSelectedDate: todayISO(),
+    prodFilter: 'active',     // 'active' | 'with_budget' | 'ready'
+    finRankingSort: 'profit', // 'profit' | 'units' | 'hourly'
     wakeLockEnabled: false,
     wakeLockSentinel: null,
     bannerDismissed: false
@@ -1340,7 +1362,11 @@
       btnBack.classList.add('hidden');
       if (topStatusBadge) topStatusBadge.classList.add('hidden');
       if (view === 'projects') {
-        topTitle.textContent = state.ordersMode === 'catalog' ? 'Catálogo' : (state.ordersMode === 'agenda' ? 'Agenda de Entregas' : 'Pedidos');
+        topTitle.textContent = state.ordersMode === 'catalog'
+          ? 'Catálogo'
+          : (state.ordersMode === 'agenda'
+              ? 'Agenda de Entregas'
+              : (state.ordersMode === 'production' ? 'Produção em Lote' : 'Pedidos'));
         btnTopAction.textContent = state.ordersMode === 'catalog' ? '+ Modelo' : '+ Pedido';
         btnTopAction.classList.remove('hidden');
         renderProjectsView();
@@ -1463,11 +1489,15 @@
     });
     document.getElementById('subviewOrders').classList.toggle('hidden', state.ordersMode !== 'orders');
     document.getElementById('subviewAgenda').classList.toggle('hidden', state.ordersMode !== 'agenda');
+    document.getElementById('subviewProduction').classList.toggle('hidden', state.ordersMode !== 'production');
     document.getElementById('subviewCatalog').classList.toggle('hidden', state.ordersMode !== 'catalog');
 
     const dl = getDeadlineStats();
     const agBadge = document.getElementById('agendaCountBadge');
     if (agBadge) agBadge.textContent = dl.urgentCount > 0 ? dl.urgentCount : dl.totalActiveWithDate;
+
+    const prodBadge = document.getElementById('prodQueueBadge');
+    if (prodBadge) prodBadge.textContent = getConsolidatedProductionQueue('active').totalUnits;
 
     const catBadge = document.getElementById('catalogCountBadge');
     if (catBadge) catBadge.textContent = state.models.length;
@@ -1475,7 +1505,9 @@
     if (state.currentView === 'projects') {
       document.getElementById('topTitle').textContent = state.ordersMode === 'catalog'
         ? 'Catálogo'
-        : (state.ordersMode === 'agenda' ? 'Agenda de Entregas' : 'Pedidos');
+        : (state.ordersMode === 'agenda'
+            ? 'Agenda de Entregas'
+            : (state.ordersMode === 'production' ? 'Produção em Lote' : 'Pedidos'));
       const btnTop = document.getElementById('btnTopAction');
       btnTop.textContent = state.ordersMode === 'catalog' ? '+ Modelo' : '+ Pedido';
       btnTop.classList.remove('hidden');
@@ -1483,6 +1515,10 @@
 
     if (state.ordersMode === 'agenda') {
       renderAgendaView(dl);
+      return;
+    }
+    if (state.ordersMode === 'production') {
+      renderProductionView();
       return;
     }
     if (state.ordersMode === 'catalog') {
@@ -1672,6 +1708,17 @@
       </div>
     `;
 
+    document.querySelectorAll('#agendaDisplayTabs .subtab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.agendaview === state.agendaView);
+    });
+    document.getElementById('agendaList').classList.toggle('hidden', state.agendaView !== 'list');
+    document.getElementById('agendaCalendarWrap').classList.toggle('hidden', state.agendaView !== 'calendar');
+
+    if (state.agendaView === 'calendar') {
+      renderAgendaCalendarView(dl.today);
+      return;
+    }
+
     const groups = [
       { title: '🔴 Atrasados', list: dl.overdue, badgeCls: 'out' },
       { title: '🟠 Entrega Hoje', list: dl.dueToday, badgeCls: 'low' },
@@ -1733,6 +1780,251 @@
         }).join('')}
       </div>
     `).join('');
+  }
+
+  function renderAgendaCalendarView(today = todayISO()) {
+    const year = Number(state.calYear) || new Date().getFullYear();
+    const month = Number(state.calMonth);
+    const firstDay = new Date(year, month, 1);
+    const startWeekday = firstDay.getDay(); // 0=Dom
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const prevMonthDays = new Date(year, month, 0).getDate();
+    const monthName = firstDay.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+
+    // Mapeia todos os pedidos com dueDate por YYYY-MM-DD
+    const ordersByDate = {};
+    state.projects.forEach((p) => {
+      const dd = (p.dueDate || '').slice(0, 10);
+      if (!dd) return;
+      if (!ordersByDate[dd]) ordersByDate[dd] = [];
+      ordersByDate[dd].push(p);
+    });
+
+    const cells = [];
+    // Dias do mês anterior
+    for (let i = startWeekday - 1; i >= 0; i--) {
+      const dNum = prevMonthDays - i;
+      const dt = new Date(year, month - 1, dNum);
+      const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      cells.push({ iso, day: dNum, other: true });
+    }
+    // Dias do mês atual
+    for (let d = 1; d <= daysInMonth; d++) {
+      const iso = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      cells.push({ iso, day: d, other: false });
+    }
+    // Completa a última semana
+    let nextD = 1;
+    while (cells.length % 7 !== 0) {
+      const dt = new Date(year, month + 1, nextD);
+      const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      cells.push({ iso, day: nextD, other: true });
+      nextD++;
+    }
+
+    const calCard = document.getElementById('agendaCalendarCard');
+    calCard.innerHTML = `
+      <div class="cal-header">
+        <button type="button" class="btn btn-secondary btn-xs" data-cal-nav="-1" aria-label="Mês anterior">‹</button>
+        <div class="cal-month-title">${escapeHtml(monthName)}</div>
+        <div style="display:flex; gap:5px;">
+          <button type="button" class="btn btn-secondary btn-xs" data-cal-today="1">Hoje</button>
+          <button type="button" class="btn btn-secondary btn-xs" data-cal-nav="1" aria-label="Próximo mês">›</button>
+        </div>
+      </div>
+      <div class="cal-weekdays">
+        <div>Dom</div><div>Seg</div><div>Ter</div><div>Qua</div><div>Qui</div><div>Sex</div><div>Sáb</div>
+      </div>
+      <div class="cal-grid">
+        ${cells.map((cell) => {
+          const dayOrders = ordersByDate[cell.iso] || [];
+          const isToday = cell.iso === today;
+          const isSel = cell.iso === state.calSelectedDate;
+          const dots = dayOrders.slice(0, 3).map((ord) => {
+            let cls = 'upcoming';
+            if (ord.status === 'Entregue') cls = 'delivered';
+            else if (cell.iso < today) cls = 'overdue';
+            else if (cell.iso === today) cls = 'today';
+            return `<span class="cal-dot ${cls}"></span>`;
+          }).join('');
+          const extraPlus = dayOrders.length > 3 ? '<span style="font-size:0.6rem;line-height:1;">+</span>' : '';
+          return `
+            <button type="button" class="cal-cell ${cell.other ? 'other-month' : ''} ${isToday ? 'is-today' : ''} ${isSel ? 'is-selected' : ''}" data-cal-day="${cell.iso}">
+              <span>${cell.day}</span>
+              <div class="cal-dots">${dots}${extraPlus}</div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+      <div class="chart-legend" style="margin:10px 0 0; justify-content:center;">
+        <span><span class="legend-dot" style="background:var(--danger);border-radius:50%;"></span>Atrasado</span>
+        <span><span class="legend-dot" style="background:var(--amber);border-radius:50%;"></span>Hoje</span>
+        <span><span class="legend-dot" style="background:var(--blue);border-radius:50%;"></span>A entregar</span>
+        <span><span class="legend-dot" style="background:var(--sage);border-radius:50%;"></span>Entregue</span>
+      </div>
+    `;
+
+    const selIso = state.calSelectedDate || today;
+    const selOrders = ordersByDate[selIso] || [];
+    const selBox = document.getElementById('agendaCalSelectedDay');
+    selBox.innerHTML = `
+      <div class="card">
+        <div class="card-title">
+          <span>📅 Entregas em ${formatDateBR(selIso)}${selIso === today ? ' (Hoje)' : ''}</span>
+          <span class="item-sub">${selOrders.length} ${selOrders.length === 1 ? 'pedido' : 'pedidos'}</span>
+        </div>
+        ${selOrders.length === 0
+          ? '<div class="item-sub">Nenhuma entrega marcada para esta data.</div>'
+          : selOrders.map((p) => {
+              const calc = calculatePricing(p);
+              const linked = getClientById(p.clientId);
+              const cli = linked ? linked.name : p.clientName;
+              const isDel = p.status === 'Entregue';
+              return `
+                <div class="item-row" style="align-items:flex-start;">
+                  <div class="item-info" style="cursor:pointer;" data-open-project="${escapeHtml(p.id)}">
+                    <div class="item-title">
+                      ${escapeHtml(p.name)}
+                      <span class="status-pill ${slugStatus(p.status)}">${escapeHtml(p.status)}</span>
+                    </div>
+                    <div class="item-sub">
+                      ${cli ? `👤 ${escapeHtml(cli)} · ` : ''}Valor: <strong>${formatBRL(calc.finalPrice)}</strong>${calc.balanceDue > 0.04 ? ` · Falta <strong style="color:var(--primary-dark);">${formatBRL(calc.balanceDue)}</strong>` : ' · ✓ Quitado'}
+                    </div>
+                  </div>
+                  <div class="item-right" style="flex-direction:column; align-items:flex-end; gap:5px;">
+                    ${!isDel ? `<button type="button" class="btn btn-sage btn-xs" data-quick-deliver="${escapeHtml(p.id)}">✓ Entregue</button>` : ''}
+                    <button type="button" class="btn btn-secondary btn-xs" data-open-project="${escapeHtml(p.id)}">Abrir ›</button>
+                  </div>
+                </div>
+              `;
+            }).join('')
+        }
+      </div>
+    `;
+  }
+
+  function getConsolidatedProductionQueue(filterKey = state.prodFilter) {
+    const allowedStatuses = filterKey === 'with_budget'
+      ? ['Em orçamento', 'Aguardando material', 'Em produção', 'Acabamento']
+      : (filterKey === 'ready' ? ['Pronta entrega'] : ['Aguardando material', 'Em produção', 'Acabamento']);
+
+    const orders = state.projects.filter((p) => allowedStatuses.includes(p.status));
+    const map = {};
+    let totalUnits = 0;
+
+    orders.forEach((order) => {
+      const linked = getClientById(order.clientId);
+      const cliName = linked ? linked.name : (order.clientName || 'Pronta entrega / Avulso');
+      getOrderItems(order).forEach((item) => {
+        const qty = getItemQuantity(item);
+        totalUnits += qty;
+        const rawName = (item.name || 'Peça').trim();
+        const key = item.modelId ? `mod:${item.modelId}` : `name:${rawName.toLowerCase()}`;
+        if (!map[key]) {
+          map[key] = {
+            key,
+            name: rawName,
+            totalQty: 0,
+            totalMs: 0,
+            earliestDue: '',
+            entries: []
+          };
+        }
+        map[key].totalQty += qty;
+        map[key].totalMs += getItemEffectiveMs(item);
+        if (order.dueDate && (!map[key].earliestDue || order.dueDate < map[key].earliestDue)) {
+          map[key].earliestDue = order.dueDate;
+        }
+        map[key].entries.push({
+          orderId: order.id,
+          orderName: order.name,
+          itemId: item.id,
+          status: order.status,
+          clientName: cliName,
+          qty,
+          dueDate: order.dueDate || ''
+        });
+      });
+    });
+
+    const groups = Object.values(map).sort((a, b) => {
+      if (a.earliestDue && b.earliestDue && a.earliestDue !== b.earliestDue) {
+        return a.earliestDue.localeCompare(b.earliestDue);
+      }
+      if (a.earliestDue && !b.earliestDue) return -1;
+      if (!a.earliestDue && b.earliestDue) return 1;
+      return b.totalQty - a.totalQty;
+    });
+
+    return { groups, totalUnits, orderCount: orders.length };
+  }
+
+  function renderProductionView() {
+    const qData = getConsolidatedProductionQueue(state.prodFilter);
+
+    document.getElementById('productionKpis').innerHTML = `
+      <div class="kpi-card">
+        <div class="kpi-val">${qData.totalUnits}</div>
+        <div class="kpi-lbl">Peças p/ tecer</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val blue">${qData.groups.length}</div>
+        <div class="kpi-lbl">Modelos distintos</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val sage">${qData.orderCount}</div>
+        <div class="kpi-lbl">Pedidos na fila</div>
+      </div>
+    `;
+
+    document.getElementById('productionFilterChips').innerHTML = PROD_FILTERS.map((f) => `
+      <button class="chip ${state.prodFilter === f.key ? 'active' : ''}" data-prod-filter="${f.key}">
+        ${escapeHtml(f.label)}
+      </button>
+    `).join('');
+
+    const el = document.getElementById('productionList');
+    if (qData.groups.length === 0) {
+      el.innerHTML = `
+        <div class="empty-state card">
+          <div style="font-size:2.3rem;">🧶</div>
+          <h3>Fila de produção vazia</h3>
+          <p>Quando houver pedidos em <strong>Em produção</strong>, <strong>Aguardando material</strong> ou <strong>Acabamento</strong>, o app soma todas as peças iguais aqui para você produzir em lote.</p>
+        </div>
+      `;
+      return;
+    }
+
+    const today = todayISO();
+    el.innerHTML = qData.groups.map((g) => {
+      const isLate = g.earliestDue && g.earliestDue.slice(0, 10) < today;
+      return `
+        <div class="card">
+          <div class="card-title" style="margin-bottom:8px;">
+            <span>🧶 ${escapeHtml(g.name)}</span>
+            <span class="status-pill blue" style="font-size:0.82rem; padding:4px 10px;">×${g.totalQty} ${g.totalQty === 1 ? 'peça' : 'peças'}</span>
+          </div>
+          <div class="item-sub" style="margin-bottom:8px;">
+            ${g.earliestDue ? `📅 Prazo mais próximo: <strong style="color:${isLate ? 'var(--danger)' : 'var(--text)'};">${formatDateBR(g.earliestDue)}</strong> · ` : ''}
+            ⏱ Tempo acumulado: <strong>${formatShortDuration(g.totalMs)}</strong> · ${g.entries.length} ${g.entries.length === 1 ? 'pedido' : 'pedidos'}
+          </div>
+          <div style="border-top:1px solid var(--border);">
+            ${g.entries.map((en) => `
+              <div class="item-row" style="padding:7px 0; cursor:pointer;" data-prod-open-order="${escapeHtml(en.orderId)}" data-prod-open-item="${escapeHtml(en.itemId)}">
+                <div class="item-info">
+                  <div class="item-title" style="font-size:0.85rem;">
+                    <strong>${en.qty}×</strong> · ${escapeHtml(en.orderName)}
+                    <span class="status-pill ${slugStatus(en.status)}">${escapeHtml(en.status)}</span>
+                  </div>
+                  <div class="item-sub">👤 ${escapeHtml(en.clientName)}${en.dueDate ? ` · 📅 ${formatDateBR(en.dueDate)}` : ''}</div>
+                </div>
+                <span style="color:var(--primary); font-weight:700;">›</span>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }).join('');
   }
 
   function renderCatalogView() {
@@ -4197,6 +4489,7 @@
 
     renderMonthlySvgChart(range.chartYear);
     renderCategoryBars(inRange);
+    renderProfitRanking();
 
     document.getElementById('finTypeChips').innerHTML = FIN_TX_FILTERS.map((f) => `
       <button class="chip ${state.finTxFilter === f.key ? 'active' : ''}" data-fin-txfilter="${f.key}">
@@ -4333,6 +4626,74 @@
     }).join('');
   }
 
+  function renderProfitRanking() {
+    const chipsEl = document.getElementById('finRankingSortChips');
+    const listEl = document.getElementById('finProfitRankingList');
+    if (!chipsEl || !listEl) return;
+
+    chipsEl.innerHTML = RANKING_SORTS.map((s) => `
+      <button class="chip ${state.finRankingSort === s.key ? 'active' : ''}" data-rank-sort="${s.key}">
+        ${escapeHtml(s.label)}
+      </button>
+    `).join('');
+
+    const confirmed = state.projects.filter((p) => p.status !== 'Em orçamento' || getProjectPaidTotal(p) > 0.01);
+    const map = {};
+    confirmed.forEach((order) => {
+      const c = calculatePricing(order);
+      c.itemsBreakdown.forEach(({ item, calc }) => {
+        const name = (item.name || 'Peça').trim();
+        const key = item.modelId ? `mod:${item.modelId}` : `name:${name.toLowerCase()}`;
+        if (!map[key]) {
+          map[key] = { name, units: 0, revenue: 0, realProfit: 0, hours: 0, ordersCount: 0 };
+        }
+        map[key].units += calc.quantity;
+        map[key].revenue += calc.finalPrice;
+        map[key].realProfit += calc.finalRealContribution;
+        map[key].hours += calc.hours;
+        map[key].ordersCount += 1;
+      });
+    });
+
+    const list = Object.values(map).map((x) => ({
+      ...x,
+      marginPct: x.revenue > 0.01 ? (x.realProfit / x.revenue) * 100 : 0,
+      hourly: x.hours > 0.01 ? x.realProfit / x.hours : null
+    }));
+
+    if (state.finRankingSort === 'units') {
+      list.sort((a, b) => b.units - a.units || b.realProfit - a.realProfit);
+    } else if (state.finRankingSort === 'hourly') {
+      list.sort((a, b) => (b.hourly ?? -1) - (a.hourly ?? -1) || b.realProfit - a.realProfit);
+    } else {
+      list.sort((a, b) => b.realProfit - a.realProfit || b.units - a.units);
+    }
+
+    const top = list.slice(0, 8);
+    if (top.length === 0) {
+      listEl.innerHTML = '<div class="item-sub">Confirme pedidos para ver aqui quais peças mais vendem, lucram mais e pagam melhor por hora.</div>';
+      return;
+    }
+
+    const medals = ['🥇', '🥈', '🥉'];
+    listEl.innerHTML = top.map((row, idx) => {
+      const prefix = medals[idx] || `#${idx + 1}`;
+      const pColor = row.realProfit >= 0 ? 'var(--sage)' : 'var(--danger)';
+      const hTxt = row.hourly !== null ? ` · <strong>${formatBRL(row.hourly)}/h</strong>` : '';
+      return `
+        <div class="item-row">
+          <div class="item-info">
+            <div class="item-title">${prefix} ${escapeHtml(row.name)} <span class="status-pill blue">${row.units} un</span></div>
+            <div class="item-sub">Faturamento: ${formatBRL(row.revenue)} · Margem: ${row.marginPct.toFixed(0)}%${hTxt}</div>
+          </div>
+          <div class="item-right">
+            <strong style="color:${pColor};">${formatBRL(row.realProfit)}</strong>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
   // =========================================================================
   // 15. RENDERIZAÇÃO: AJUSTES, CATEGORIAS, MENSAGENS PADRÃO & BACKUP
   // =========================================================================
@@ -4401,9 +4762,61 @@
     };
   }
 
+  function applyThemeUI(isDark) {
+    const dark = Boolean(isDark);
+    if (dark) document.documentElement.setAttribute('data-theme', 'dark');
+    else document.documentElement.removeAttribute('data-theme');
+    try {
+      localStorage.setItem('atelie_dark_mode', dark ? '1' : '0');
+    } catch (e) {}
+    const btn = document.getElementById('btnThemeToggle');
+    if (btn) btn.textContent = dark ? '☀️' : '🌙';
+    const chk = document.getElementById('chkDarkMode');
+    if (chk) chk.checked = dark;
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', dark ? '#181614' : '#C26D53');
+  }
+
+  async function setDarkMode(isDark) {
+    state.settings.darkMode = Boolean(isDark);
+    applyThemeUI(state.settings.darkMode);
+    await dbPut('settings', state.settings);
+  }
+
+  async function forceUpdateApp() {
+    if (!confirm('Limpar o cache de arquivos e recarregar o aplicativo na versão mais recente? Seus dados (pedidos, clientes, estoque e financeiro) NÃO serão apagados.')) {
+      return;
+    }
+    showToast('Atualizando aplicativo...');
+    try {
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.update().catch(() => {})));
+      }
+    } catch (e) {
+      console.warn(e);
+    }
+    const base = window.location.href.split('?')[0].split('#')[0];
+    window.location.replace(`${base}?v=${APP_VERSION}_${Date.now()}`);
+  }
+
   function renderSettingsView() {
     const nameEl = document.getElementById('setAtelieName');
     if (nameEl) nameEl.value = state.settings.atelieName || 'Ateliê Crochê';
+    const contactEl = document.getElementById('setAtelieContact');
+    if (contactEl) contactEl.value = state.settings.atelieContact || '';
+    const chkDark = document.getElementById('chkDarkMode');
+    if (chkDark) chkDark.checked = Boolean(state.settings.darkMode);
+    const verBadge = document.getElementById('appVersionBadge');
+    if (verBadge) verBadge.textContent = `v${APP_VERSION}`;
+    const verDetails = document.getElementById('appVersionDetails');
+    if (verDetails) {
+      verDetails.innerHTML = `<strong>Ateliê Crochê PWA v${APP_VERSION}</strong> · Banco local IndexedDB v${DB_VERSION} · ${state.projects.length} pedido(s), ${state.models.length} modelo(s), ${state.clients.length} cliente(s) e ${state.inventory.length} item(ns) no estoque.`;
+    }
     document.getElementById('setHourlyRate').value = state.settings.hourlyRate;
     document.getElementById('setOverhead').value = state.settings.overheadPercent;
     document.getElementById('setProfitMargin').value = state.settings.profitMargin;
@@ -8966,6 +9379,453 @@
   }
 
   // =========================================================================
+  // 17D. RECIBO TÉRMICO 58mm (PDF / IMPRESSORA TÉRMICA) & CATÁLOGO PDF CLIENTES
+  // =========================================================================
+  function getOrderShortCode(order) {
+    const raw = String((order && order.id) || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    return raw ? raw.slice(-6) : '000001';
+  }
+
+  function buildReceipt58PlainText(order, opts = {}) {
+    const c = calculatePricing(order);
+    const linked = getClientById(order.clientId);
+    const cliName = ((linked && linked.name) || order.clientName || 'Cliente').trim();
+    const cliPhone = ((linked && linked.phone) || order.clientPhone || '').trim();
+    const cliAddr = ((linked && linked.address) || '').trim();
+    const atelieName = (state.settings.atelieName || 'Ateliê Crochê').trim();
+    const atelieContact = (state.settings.atelieContact || '').trim();
+    const pixKey = (state.settings.pixKey || '').trim();
+    const care = (order.careInstructions || state.settings.careDefault || '').trim();
+    const payments = getProjectPayments(order.id);
+    const nowStr = new Date().toLocaleString('pt-BR', {
+      day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
+    });
+    const code = getOrderShortCode(order);
+    const isQuote = order.status === 'Em orçamento';
+    const docTitle = isQuote
+      ? 'ORCAMENTO'
+      : (c.balanceDue <= 0.04 ? 'RECIBO - QUITADO' : 'RECIBO DE PEDIDO');
+    const sep = '--------------------------------';
+
+    const lines = [
+      atelieName.toUpperCase(),
+      ...(atelieContact ? [atelieContact] : []),
+      sep,
+      `${docTitle}  #${code}`,
+      `Emissao: ${nowStr}`,
+      `Status:  ${order.status || 'Em producao'}`,
+      ...(order.dueDate ? [`Entrega: ${formatDateBR(order.dueDate)}`] : []),
+      sep,
+      `Cliente: ${cliName}`,
+      ...(cliPhone ? [`Whats:   ${cliPhone}`] : []),
+      ...(opts.includeAddress && cliAddr ? [`End.:    ${cliAddr}`] : []),
+      sep,
+      'ITENS DO PEDIDO:'
+    ];
+
+    c.itemsBreakdown.forEach(({ item, calc }) => {
+      lines.push(`${calc.quantity}x ${item.name}`);
+      if (calc.quantity > 1) {
+        lines.push(`   ${formatBRL(calc.unitFinalPrice)}/un = ${formatBRL(calc.finalPrice)}`);
+      } else {
+        lines.push(`   Valor: ${formatBRL(calc.finalPrice)}`);
+      }
+      if (item.dimensions) lines.push(`   Tam: ${item.dimensions}`);
+    });
+
+    lines.push(sep);
+    if (c.discountAmount > 0.01) {
+      lines.push(`Subtotal:     ${formatBRL(c.suggestedPrice)}`);
+      lines.push(`Desconto:    -${formatBRL(c.discountAmount)}`);
+    }
+    lines.push(`TOTAL:        ${formatBRL(c.finalPrice)}`);
+
+    if (c.depositPaid > 0.01) {
+      lines.push(`Pago/Abatido: ${formatBRL(c.depositPaid)}`);
+    }
+    if (c.balanceDue > 0.04) {
+      lines.push(`SALDO PAGAR:  ${formatBRL(c.balanceDue)}`);
+    } else if (c.finalPrice > 0.01) {
+      lines.push('SITUACAO:     QUITADO');
+    }
+
+    if (opts.includePayments && payments.length > 0) {
+      lines.push(sep);
+      lines.push('PAGAMENTOS:');
+      payments.forEach((tx) => {
+        lines.push(`${formatDateBR(tx.date)} ${tx.paymentMethod || 'Pix'}: ${formatBRL(tx.amount)}`);
+      });
+    }
+
+    if (opts.includePix && pixKey) {
+      lines.push(sep);
+      lines.push(`PIX: ${pixKey}`);
+    }
+
+    if (opts.includeCare && care) {
+      lines.push(sep);
+      lines.push('CUIDADOS:');
+      lines.push(care);
+    }
+
+    lines.push(sep);
+    lines.push('Obrigado pela preferencia!');
+    lines.push('Feito a mao com carinho.');
+    return lines.join('\n');
+  }
+
+  function printReceipt58Pdf(order, opts = {}) {
+    if (!order) return;
+    const c = calculatePricing(order);
+    const linked = getClientById(order.clientId);
+    const cliName = ((linked && linked.name) || order.clientName || 'Cliente').trim();
+    const cliPhone = ((linked && linked.phone) || order.clientPhone || '').trim();
+    const cliAddr = ((linked && linked.address) || '').trim();
+    const atelieName = (state.settings.atelieName || 'Ateliê Crochê').trim();
+    const atelieContact = (state.settings.atelieContact || '').trim();
+    const pixKey = (state.settings.pixKey || '').trim();
+    const care = (order.careInstructions || state.settings.careDefault || '').trim();
+    const payments = getProjectPayments(order.id);
+    const nowStr = new Date().toLocaleString('pt-BR', {
+      day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
+    });
+    const code = getOrderShortCode(order);
+    const isQuote = order.status === 'Em orçamento';
+    const docTitle = isQuote
+      ? 'ORÇAMENTO'
+      : (c.balanceDue <= 0.04 ? 'RECIBO DE VENDA' : 'RECIBO DE PEDIDO');
+
+    const itemsHtml = c.itemsBreakdown.map(({ item, calc }) => {
+      const specs = [
+        item.yarnType ? `${item.yarnType}${item.colorLot ? ` (${item.colorLot})` : ''}` : '',
+        item.dimensions ? item.dimensions : ''
+      ].filter(Boolean).join(' · ');
+      return `
+        <div class="it">
+          <div class="it-name">${calc.quantity}x ${escapeHtml(item.name)}</div>
+          ${specs ? `<div class="it-spec">${escapeHtml(specs)}</div>` : ''}
+          <div class="row">
+            <span>${calc.quantity > 1 ? `${calc.quantity} un × ${formatBRL(calc.unitFinalPrice)}` : '1 unidade'}</span>
+            <strong>${formatBRL(calc.finalPrice)}</strong>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const paymentsHtml = (opts.includePayments && payments.length > 0) ? `
+      <div class="sep"></div>
+      <div class="sec-title">PAGAMENTOS RECEBIDOS</div>
+      ${payments.map((tx) => `
+        <div class="row sm">
+          <span>${formatDateBR(tx.date)} (${escapeHtml(tx.paymentMethod || 'Pix')})</span>
+          <span>${formatBRL(tx.amount)}</span>
+        </div>
+      `).join('')}
+    ` : '';
+
+    const htmlDoc = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8" />
+      <title>Recibo 58mm #${escapeHtml(code)}</title>
+      <style>
+        @page { size: 58mm auto; margin: 0; }
+        * { box-sizing: border-box; }
+        html, body {
+          margin: 0;
+          padding: 0;
+          width: 58mm;
+          background: #fff;
+          color: #000;
+          font-family: "Courier New", Courier, monospace;
+          font-size: 11px;
+          line-height: 1.32;
+          -webkit-print-color-adjust: exact;
+        }
+        .ticket {
+          width: 58mm;
+          padding: 3mm 4mm 8mm;
+        }
+        .center { text-align: center; }
+        .brand { font-size: 14px; font-weight: 900; letter-spacing: 0.03em; text-transform: uppercase; }
+        .doc-title { font-size: 12px; font-weight: 800; margin-top: 2px; border: 1px solid #000; display: inline-block; padding: 1px 6px; }
+        .sep { border-top: 1px dashed #000; margin: 6px 0; }
+        .sep-solid { border-top: 1.5px solid #000; margin: 6px 0; }
+        .row { display: flex; justify-content: space-between; gap: 6px; align-items: baseline; }
+        .sm { font-size: 10px; }
+        .sec-title { font-weight: 800; font-size: 10.5px; margin-bottom: 3px; text-transform: uppercase; }
+        .it { margin-bottom: 5px; }
+        .it-name { font-weight: 800; font-size: 11px; word-break: break-word; }
+        .it-spec { font-size: 9.5px; }
+        .grand { font-size: 13px; font-weight: 900; margin: 3px 0; }
+        .status-box { text-align: center; font-weight: 900; font-size: 11px; border: 1px dashed #000; padding: 3px; margin-top: 4px; }
+        .care { font-size: 9.5px; text-align: left; }
+        .foot { text-align: center; font-size: 10px; margin-top: 6px; }
+      </style>
+    </head><body>
+      <div class="ticket">
+        <div class="center">
+          <div class="brand">${escapeHtml(atelieName)}</div>
+          ${atelieContact ? `<div class="sm">${escapeHtml(atelieContact)}</div>` : ''}
+          <div style="margin-top:4px;"><span class="doc-title">${escapeHtml(docTitle)}</span></div>
+        </div>
+
+        <div class="sep"></div>
+
+        <div class="row sm"><span>Pedido:</span><strong>#${escapeHtml(code)}</strong></div>
+        <div class="row sm"><span>Emissão:</span><span>${escapeHtml(nowStr)}</span></div>
+        <div class="row sm"><span>Status:</span><span>${escapeHtml(order.status || 'Em produção')}</span></div>
+        ${order.dueDate ? `<div class="row sm"><span>Entrega:</span><strong>${formatDateBR(order.dueDate)}</strong></div>` : ''}
+
+        <div class="sep"></div>
+
+        <div class="sm"><strong>Cliente:</strong> ${escapeHtml(cliName)}</div>
+        ${cliPhone ? `<div class="sm"><strong>WhatsApp:</strong> ${escapeHtml(cliPhone)}</div>` : ''}
+        ${opts.includeAddress && cliAddr ? `<div class="sm"><strong>Endereço:</strong> ${escapeHtml(cliAddr)}</div>` : ''}
+
+        <div class="sep"></div>
+        <div class="sec-title">ITENS (${c.totalUnits} ${c.totalUnits === 1 ? 'UN' : 'UNS'})</div>
+        ${itemsHtml}
+
+        <div class="sep-solid"></div>
+
+        ${c.discountAmount > 0.01 ? `
+          <div class="row sm"><span>Subtotal</span><span>${formatBRL(c.suggestedPrice)}</span></div>
+          <div class="row sm"><span>Desconto (${c.effectiveDiscountPct.toFixed(0)}%)</span><span>-${formatBRL(c.discountAmount)}</span></div>
+        ` : ''}
+        <div class="row grand"><span>TOTAL</span><span>${formatBRL(c.finalPrice)}</span></div>
+        ${c.depositPaid > 0.01 ? `<div class="row sm"><span>Pago / Abatido</span><span>${formatBRL(c.depositPaid)}</span></div>` : ''}
+        ${c.balanceDue > 0.04
+          ? `<div class="row" style="font-weight:900;font-size:12px;margin-top:2px;"><span>A PAGAR</span><span>${formatBRL(c.balanceDue)}</span></div>`
+          : (c.finalPrice > 0.01 ? '<div class="status-box">*** PEDIDO QUITADO ***</div>' : '')
+        }
+
+        ${paymentsHtml}
+
+        ${opts.includePix && pixKey ? `
+          <div class="sep"></div>
+          <div class="center sm"><strong>CHAVE PIX</strong><br />${escapeHtml(pixKey)}</div>
+        ` : ''}
+
+        ${opts.includeCare && care ? `
+          <div class="sep"></div>
+          <div class="sec-title">CUIDADOS COM A PEÇA</div>
+          <div class="care">${escapeHtml(care)}</div>
+        ` : ''}
+
+        <div class="sep"></div>
+        <div class="foot">
+          <strong>Obrigado pela preferência!</strong><br />
+          Peça artesanal feita à mão.<br />
+          <span style="font-size:9px;">Documento sem valor fiscal</span>
+        </div>
+      </div>
+    </body></html>`;
+
+    printHtmlDocument(htmlDoc);
+  }
+
+  function openReceipt58Modal(order) {
+    if (!order) return;
+    const linked = getClientById(order.clientId);
+    const hasAddr = Boolean(linked && linked.address && linked.address.trim());
+    const hasPix = Boolean(state.settings.pixKey && state.settings.pixKey.trim());
+    const hasPays = getProjectPayments(order.id).length > 0;
+
+    openModal(`
+      <h3 style="margin:0 0 4px;">🧾 Recibo Térmico 58mm</h3>
+      <p class="item-sub" style="margin:0 0 10px;">
+        Formatado para impressora térmica 58mm (Bluetooth / USB) ou salvar em PDF 58mm.
+      </p>
+
+      <div style="background:var(--surface-soft); border-radius:12px; padding:9px 11px; margin-bottom:10px;">
+        ${hasAddr ? `
+          <label class="checkbox-row" style="margin:3px 0;">
+            <input id="chkRec58Addr" type="checkbox" checked />
+            <span>Incluir endereço da cliente</span>
+          </label>
+        ` : ''}
+        ${hasPays ? `
+          <label class="checkbox-row" style="margin:3px 0;">
+            <input id="chkRec58Pays" type="checkbox" checked />
+            <span>Detalhar pagamentos recebidos</span>
+          </label>
+        ` : ''}
+        ${hasPix ? `
+          <label class="checkbox-row" style="margin:3px 0;">
+            <input id="chkRec58Pix" type="checkbox" checked />
+            <span>Incluir Chave Pix</span>
+          </label>
+        ` : ''}
+        <label class="checkbox-row" style="margin:3px 0;">
+          <input id="chkRec58Care" type="checkbox" checked />
+          <span>Incluir instruções de cuidados</span>
+        </label>
+      </div>
+
+      <div id="rec58PreviewBox" class="receipt58-preview"></div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button id="btnCopyRec58Txt" type="button" class="btn btn-secondary" style="flex:1;">📋 Copiar Texto</button>
+        <button id="btnDoPrintRec58" type="button" class="btn btn-sage" style="flex:1;">🖨️ Imprimir / PDF 58mm</button>
+      </div>
+      <button id="btnCloseRec58" type="button" class="btn btn-secondary btn-block" style="margin-top:8px;">Fechar</button>
+    `);
+
+    const getOpts = () => ({
+      includeAddress: Boolean(document.getElementById('chkRec58Addr') && document.getElementById('chkRec58Addr').checked),
+      includePayments: Boolean(document.getElementById('chkRec58Pays') && document.getElementById('chkRec58Pays').checked),
+      includePix: Boolean(document.getElementById('chkRec58Pix') && document.getElementById('chkRec58Pix').checked),
+      includeCare: Boolean(document.getElementById('chkRec58Care') && document.getElementById('chkRec58Care').checked)
+    });
+
+    const refreshPreview = () => {
+      document.getElementById('rec58PreviewBox').textContent = buildReceipt58PlainText(order, getOpts());
+    };
+
+    ['chkRec58Addr', 'chkRec58Pays', 'chkRec58Pix', 'chkRec58Care'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.onchange = refreshPreview;
+    });
+    refreshPreview();
+
+    document.getElementById('btnCopyRec58Txt').onclick = async () => {
+      const txt = buildReceipt58PlainText(order, getOpts());
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast('Texto do cupom copiado!');
+      } catch {
+        showToast('Não foi possível copiar.');
+      }
+    };
+    document.getElementById('btnDoPrintRec58').onclick = () => {
+      printReceipt58Pdf(order, getOpts());
+    };
+    document.getElementById('btnCloseRec58').onclick = closeModal;
+  }
+
+  function openCatalogPdfModal() {
+    if (state.models.length === 0) {
+      return showToast('Cadastre pelo menos 1 modelo no Catálogo antes de gerar o PDF.');
+    }
+    const sorted = [...state.models].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+    const atelieName = (state.settings.atelieName || 'Ateliê Crochê').trim();
+
+    openModal(`
+      <h3 style="margin:0 0 6px;">📄 PDF do Catálogo para Clientes</h3>
+      <p class="item-sub" style="margin:0 0 12px;">
+        Gera uma tabela elegante só com foto, nome, medidas e preço de venda — sem exibir seus custos ou lucro.
+      </p>
+      <div class="form-grid">
+        <div class="form-group full">
+          <label for="catPdfTitle">Título do Catálogo</label>
+          <input id="catPdfTitle" type="text" value="Catálogo — ${escapeHtml(atelieName)}" />
+        </div>
+        <div class="form-group full">
+          <label for="catPdfSub">Subtítulo / Aviso (opcional)</label>
+          <input id="catPdfSub" type="text" value="Peças artesanais feitas à mão sob encomenda · Consulte cores disponíveis" />
+        </div>
+      </div>
+
+      <label class="checkbox-row">
+        <input id="chkCatPdfPhotos" type="checkbox" checked />
+        <span>Mostrar fotos dos modelos</span>
+      </label>
+      ${state.settings.pixKey ? `
+        <label class="checkbox-row">
+          <input id="chkCatPdfPix" type="checkbox" />
+          <span>Incluir Chave Pix no rodapé</span>
+        </label>
+      ` : ''}
+
+      <div class="item-title" style="margin:8px 0 4px; font-size:0.86rem;">Modelos incluídos (${sorted.length}):</div>
+      <div style="max-height:28vh; overflow-y:auto; border:1px solid var(--border); border-radius:10px; padding:6px 10px; margin-bottom:12px;">
+        ${sorted.map((m) => {
+          const ev = evaluateModelPricing(m);
+          return `
+            <label class="checkbox-row" style="margin:4px 0;">
+              <input type="checkbox" class="chk-catpdf-mod" value="${escapeHtml(m.id)}" checked />
+              <span style="flex:1;"><strong>${escapeHtml(m.name)}</strong> — ${formatBRL(ev.suggestedUnitPrice)}</span>
+            </label>
+          `;
+        }).join('')}
+      </div>
+
+      <div style="display:flex; gap:8px;">
+        <button id="btnCancelCatPdf" type="button" class="btn btn-secondary" style="flex:1;">Cancelar</button>
+        <button id="btnGenCatPdf" type="button" class="btn btn-sage" style="flex:1;">🖨️ Gerar PDF</button>
+      </div>
+    `);
+
+    document.getElementById('btnCancelCatPdf').onclick = closeModal;
+    document.getElementById('btnGenCatPdf').onclick = () => {
+      const selectedIds = new Set(
+        Array.from(document.querySelectorAll('.chk-catpdf-mod:checked')).map((el) => el.value)
+      );
+      const chosen = sorted.filter((m) => selectedIds.has(m.id));
+      if (chosen.length === 0) return showToast('Selecione pelo menos 1 modelo.');
+      const title = document.getElementById('catPdfTitle').value.trim() || `Catálogo — ${atelieName}`;
+      const sub = document.getElementById('catPdfSub').value.trim();
+      const showPhotos = document.getElementById('chkCatPdfPhotos').checked;
+      const showPix = Boolean(document.getElementById('chkCatPdfPix') && document.getElementById('chkCatPdfPix').checked);
+      closeModal();
+      printClientCatalogPdf({ title, sub, models: chosen, showPhotos, showPix });
+    };
+  }
+
+  function printClientCatalogPdf({ title, sub, models, showPhotos, showPix }) {
+    const atelieName = (state.settings.atelieName || 'Ateliê Crochê').trim();
+    const contact = (state.settings.atelieContact || '').trim();
+    const pix = (state.settings.pixKey || '').trim();
+
+    const cardsHtml = models.map((mod) => {
+      const ev = evaluateModelPricing(mod);
+      const cover = showPhotos && mod.images && mod.images.length > 0 ? mod.images[0].dataUrl : null;
+      return `
+        <div class="card">
+          ${showPhotos ? `
+            <div class="thumb">${cover ? `<img src="${cover}" alt="${escapeHtml(mod.name)}" />` : '🧶'}</div>
+          ` : ''}
+          <div class="meta">
+            <div class="name">${escapeHtml(mod.name)}</div>
+            ${mod.dimensions ? `<div class="sub">Tamanho: ${escapeHtml(mod.dimensions)}</div>` : ''}
+            ${mod.notes ? `<div class="sub">${escapeHtml(mod.notes)}</div>` : ''}
+            <div class="price">${formatBRL(ev.suggestedUnitPrice)}</div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const htmlDoc = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8" /><title>${escapeHtml(title)}</title>
+      <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #2D2A26; padding: 24px; max-width: 780px; margin: 0 auto; }
+        .hdr { text-align:center; border-bottom: 2px solid #C26D53; padding-bottom: 14px; margin-bottom: 18px; }
+        .hdr h1 { margin: 0; font-size: 24px; color: #A6563E; }
+        .hdr p { margin: 5px 0 0; font-size: 13px; color: #6E665D; }
+        .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+        .card { display:flex; gap:12px; align-items:center; border: 1px solid #E6DDD1; border-radius: 12px; padding: 10px; background: #FAF7F2; page-break-inside: avoid; }
+        .thumb { width: 78px; height: 78px; border-radius: 10px; overflow:hidden; background:#F3EDE4; display:flex; align-items:center; justify-content:center; font-size:28px; flex-shrink:0; border:1px solid #E6DDD1; }
+        .thumb img { width:100%; height:100%; object-fit:cover; }
+        .meta { min-width:0; flex:1; }
+        .name { font-weight:800; font-size:15px; margin-bottom:3px; }
+        .sub { font-size:12px; color:#6E665D; margin-bottom:2px; }
+        .price { font-size:16px; font-weight:800; color:#3D5B4A; margin-top:5px; }
+        .foot { margin-top: 22px; text-align:center; font-size:12px; color:#6E665D; border-top:1px solid #E6DDD1; padding-top:12px; }
+      </style>
+    </head><body>
+      <div class="hdr">
+        <h1>🧶 ${escapeHtml(title)}</h1>
+        ${sub ? `<p>${escapeHtml(sub)}</p>` : ''}
+        ${contact ? `<p><strong>${escapeHtml(contact)}</strong></p>` : ''}
+      </div>
+      <div class="grid">${cardsHtml}</div>
+      <div class="foot">
+        ${showPix && pix ? `<div><strong>Chave Pix:</strong> ${escapeHtml(pix)}</div>` : ''}
+        <div>${escapeHtml(atelieName)} · Valores atualizados em ${formatDateBR(todayISO())}</div>
+      </div>
+    </body></html>`;
+
+    printHtmlDocument(htmlDoc);
+  }
+
+  // =========================================================================
   // 18. BACKUP (DOWNLOAD + WEB SHARE API) & RESTAURAÇÃO (v1 a v5)
   // =========================================================================
   function buildBackupBlob() {
@@ -9137,6 +9997,7 @@
 
     // Botão Voltar & Ação do Topo
     document.getElementById('btnBack').addEventListener('click', () => switchView('projects'));
+    document.getElementById('btnThemeToggle').addEventListener('click', () => setDarkMode(!state.settings.darkMode));
     document.getElementById('topStatusBadge').addEventListener('click', openQuickStatusModal);
     document.getElementById('btnTopAction').addEventListener('click', () => {
       if (state.currentView === 'projects') {
@@ -9215,6 +10076,72 @@
       state.currentDetailTab = 'timer';
       switchView('detail', card.dataset.openProject, null);
     });
+
+    document.querySelectorAll('#agendaDisplayTabs .subtab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.agendaView = btn.dataset.agendaview;
+        renderAgendaView();
+      });
+    });
+
+    document.getElementById('agendaCalendarCard').addEventListener('click', (e) => {
+      const navBtn = e.target.closest('[data-cal-nav]');
+      if (navBtn) {
+        const delta = Number(navBtn.dataset.calNav);
+        const dt = new Date(state.calYear, state.calMonth + delta, 1);
+        state.calYear = dt.getFullYear();
+        state.calMonth = dt.getMonth();
+        renderAgendaCalendarView();
+        return;
+      }
+      if (e.target.closest('[data-cal-today]')) {
+        const now = new Date();
+        state.calYear = now.getFullYear();
+        state.calMonth = now.getMonth();
+        state.calSelectedDate = todayISO();
+        renderAgendaCalendarView();
+        return;
+      }
+      const dayBtn = e.target.closest('[data-cal-day]');
+      if (dayBtn) {
+        const iso = dayBtn.dataset.calDay;
+        state.calSelectedDate = iso;
+        const [y, m] = iso.split('-').map(Number);
+        state.calYear = y;
+        state.calMonth = m - 1;
+        renderAgendaCalendarView();
+      }
+    });
+
+    document.getElementById('agendaCalSelectedDay').addEventListener('click', async (e) => {
+      const delivBtn = e.target.closest('[data-quick-deliver]');
+      if (delivBtn) {
+        const ord = state.projects.find((p) => p.id === delivBtn.dataset.quickDeliver);
+        if (ord) await quickMarkOrderDelivered(ord);
+        return;
+      }
+      const openEl = e.target.closest('[data-open-project]');
+      if (openEl) {
+        state.currentDetailTab = 'timer';
+        switchView('detail', openEl.dataset.openProject, null);
+      }
+    });
+
+    document.getElementById('productionFilterChips').addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-prod-filter]');
+      if (!chip) return;
+      state.prodFilter = chip.dataset.prodFilter;
+      renderProductionView();
+    });
+
+    document.getElementById('productionList').addEventListener('click', (e) => {
+      const row = e.target.closest('[data-prod-open-order]');
+      if (!row) return;
+      state.currentDetailTab = 'timer';
+      switchView('detail', row.dataset.prodOpenOrder, row.dataset.prodOpenItem || null);
+    });
+
+    document.getElementById('btnPrintCatalogPdf').addEventListener('click', openCatalogPdfModal);
 
     document.getElementById('agendaList').addEventListener('click', async (e) => {
       const delivBtn = e.target.closest('[data-quick-deliver]');
@@ -9317,6 +10244,10 @@
     document.getElementById('btnPrintOrderPdf').addEventListener('click', () => {
       const order = getCurrentProject();
       if (order) printOrderPdf(order);
+    });
+    document.getElementById('btnPrintReceipt58').addEventListener('click', () => {
+      const order = getCurrentProject();
+      if (order) openReceipt58Modal(order);
     });
 
     // Checklist interativo na aba Receita
@@ -10252,6 +11183,13 @@
       }
     });
 
+    document.getElementById('finRankingSortChips').addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-rank-sort]');
+      if (!chip) return;
+      state.finRankingSort = chip.dataset.rankSort;
+      renderProfitRanking();
+    });
+
     document.getElementById('finPeriodChips').addEventListener('click', (e) => {
       const chip = e.target.closest('[data-fin-period]');
       if (!chip) return;
@@ -10315,6 +11253,7 @@
         ...state.settings,
         key: 'app_defaults',
         atelieName: (document.getElementById('setAtelieName').value || '').trim() || 'Ateliê Crochê',
+        atelieContact: (document.getElementById('setAtelieContact').value || '').trim(),
         hourlyRate: Number(document.getElementById('setHourlyRate').value) || 0,
         overheadPercent: Number(document.getElementById('setOverhead').value) || 0,
         profitMargin: Number(document.getElementById('setProfitMargin').value) || 0,
@@ -10421,6 +11360,8 @@
     document.getElementById('btnExportCsvOrders').addEventListener('click', exportCsvOrders);
     document.getElementById('btnExportCsvStock').addEventListener('click', exportCsvStock);
     document.getElementById('btnExportCsvFinance').addEventListener('click', () => exportCsvFinance(false));
+    document.getElementById('chkDarkMode').addEventListener('change', (e) => setDarkMode(e.target.checked));
+    document.getElementById('btnForceUpdateApp').addEventListener('click', forceUpdateApp);
 
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) {
@@ -10561,6 +11502,7 @@
     }
 
     try {
+      applyThemeUI(state.settings.darkMode);
       bindEvents();
       switchView('projects');
       updateTimerDisplay();
