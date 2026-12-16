@@ -1,8 +1,8 @@
-const CACHE_NAME = 'brecho-pwa-v3.3';
+const CACHE_NAME = 'atelie-croche-v4.4';
 const CORE_ASSETS = [
   './',
   './index.html',
-  './app.js?v=3.3',
+  './app.js?v=4.4',
   './manifest.json'
 ];
 
